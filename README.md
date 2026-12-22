@@ -21,6 +21,7 @@ Open http://localhost:5210. You need a browser with WebGL 2.
 | W A S D, mouse | Move, look |
 | Shift, Space, C | Run, jump, crouch |
 | E | Use (some actions need the key held) |
+| V | Switch first-person / over-the-shoulder view |
 | F | Lantern |
 | Esc | Pause |
 

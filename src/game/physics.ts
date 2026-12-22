@@ -102,6 +102,8 @@ export class Physics {
     this.control.computeColliderMovement(this.capsule, this.move);
     const m = this.control.computedMovement(), t = this.body.translation();
     this.grounded = this.control.computedGrounded();
+    // Ignore the sideways component of the downward ground probe at rest.
+    if (this.grounded && dx === 0 && dz === 0) { m.x = 0; m.z = 0; }
     let y = t.y + m.y;
     // Never fall through the ground, whatever else goes wrong
     const floor = height(t.x + m.x, t.z + m.z) + this.lift - 0.06;
@@ -110,6 +112,11 @@ export class Physics {
     this.world.step();
     out.x = t.x + m.x; out.y = y - this.lift; out.z = t.z + m.z;
     return Math.hypot(m.x, m.z);
+  }
+
+  cameraDistance(a: Rapier.Vector, dir: Rapier.Vector, distance:number):number {
+    const hit = this.world.castRay(new this.r.Ray(a,dir),distance+.2,true,undefined,undefined,this.capsule);
+    return hit ? Math.max(0,hit.timeOfImpact-.2) : distance;
   }
 
   /** True when nothing solid stands between two points. */

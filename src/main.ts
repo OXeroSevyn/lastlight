@@ -106,6 +106,7 @@ async function boot(): Promise<void> {
   };
   U.interiorAO.value = 0.42;
   const g = (game = new Game({ camera: cam, scene, atmosphere, cabin, sites, physics, player, input, sound, ui, settings, calm: matchMedia('(prefers-reduced-motion: reduce)').matches }));
+  await g.hands.actor.load(scene);
   p.setQuality(settings.quality);
   vegetation.density = PRESETS[settings.quality].density;
   applySettings();
@@ -153,7 +154,17 @@ async function boot(): Promise<void> {
     g.hands.lantern = !!lamp;
     g.still = true;
   };
-  if (frozen) { pose(shot); g.update(3); g.update(1); draw(0.016, true); ui.show('play'); } else { g.mode = 'title'; ui.show('title'); }
+  const preview = query.get('view');
+  if (preview === 'shoulder' || preview === 'first') {
+    g.mode = 'play';
+    player.place(10, layout.height(10,14.5)+.04,14.5,.68);
+    player.pitch = -.12;
+    player.shoulder = preview === 'shoulder';
+    g.hands.lantern = true;
+    g.weather(.32);
+    input.active = true;
+    ui.show('play');
+  } else if (frozen) { pose(shot); g.update(3); g.update(1); draw(0.016, true); ui.show('play'); } else { g.mode = 'title'; ui.show('title'); }
   document.body.classList.add('ready');
 
   const debug = query.has('debug'), gl = (renderer.backend as unknown as { gl: WebGL2RenderingContext }).gl;

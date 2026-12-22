@@ -385,7 +385,7 @@ export class UI {
     const list = el('ul', 'keys');
     list.ariaLabel = 'Controls';
     for (const [key, what] of [['WASD', 'Move'], ['Mouse', 'Look'], ['Shift', 'Run'], ['Space', 'Jump'],
-      ['C', 'Crouch'], ['E', 'Use'], ['F', 'Lantern'], ['Esc', 'Pause']]) list.append(el('li', '', el('kbd', '', key), what));
+      ['C', 'Crouch'], ['E', 'Use'], ['F', 'Lantern'], ['V', 'Switch view'], ['Esc', 'Pause']]) list.append(el('li', '', el('kbd', '', key), what));
     return list;
   }
 

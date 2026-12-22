@@ -47,16 +47,16 @@ export function buildRain(roof: { x: number; z0: number; z1: number; y: number }
 }
 
 /** Breath in cold air. `age` runs 0 to 1 over one breath, `amount` is how visible it is. */
-export const BREATH = { age: T.uniform(1), amount: T.uniform(0) };
+export const BREATH = { third: T.uniform(0), age: T.uniform(1), amount: T.uniform(0) };
 
 /** One soft puff that leaves the mouth, spreads and thins out. */
-export function buildBreath(): THREE.Mesh {
-  const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, depthTest: false, fog: false });
+export function buildBreath(world = false): THREE.Mesh {
+  const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, depthTest: world, fog: false });
   const age: N = BREATH.age, grow = T.pow(age, 0.6), size = grow.mul(0.34).add(0.05), away = grow.mul(0.42).add(0.32);
-  m.vertexNode = T.cameraProjectionMatrix.mul(T.vec4(T.positionGeometry.x.mul(size), T.positionGeometry.y.mul(size).sub(0.15).add(age.mul(0.05)), away.negate(), 1));
+  if (!world) m.vertexNode = T.cameraProjectionMatrix.mul(T.vec4(T.positionGeometry.x.mul(size), T.positionGeometry.y.mul(size).sub(0.15).add(age.mul(0.05)), away.negate(), 1));
   const p = T.uv().sub(0.5).mul(2), n = T.mx_fractal_noise_float(T.vec3(p.mul(1.5), U.time.mul(0.35)), 3).mul(0.5).add(0.5);
   m.colorNode = U.fogColor.mul(1.5).add(0.02).add(T.vec3(1, 0.62, 0.3).mul(LAMP).mul(0.12)).add(U.flash.mul(0.4));
-  m.opacityNode = T.smoothstep(0.1, 1, p.length().add(n.mul(0.5).sub(0.2))).oneMinus().mul(n).mul(T.smoothstep(0, 0.14, age)).mul(age.oneMinus().pow(1.6)).mul(BREATH.amount);
+  m.opacityNode = T.smoothstep(0.1, 1, p.length().add(n.mul(0.5).sub(0.2))).oneMinus().mul(n).mul(T.smoothstep(0, 0.14, age)).mul(age.oneMinus().pow(1.6)).mul(BREATH.amount).mul(world ? BREATH.third.mul(2.8) : BREATH.third.oneMinus());
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), m);
   mesh.frustumCulled = false; mesh.renderOrder = 6; mesh.name = 'breath';
   return mesh;

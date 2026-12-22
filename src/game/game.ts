@@ -232,18 +232,19 @@ export class Game {
       const cold = smooth(0.42, 0.02, this.warmth), playing = this.mode === 'play';
       const burden = this.items.can === 'held' ? 0.82 : this.items.coil === 'held' ? 0.92 : 1;
       if (input.took('KeyF') && playing) { this.hands.lantern = !this.hands.lantern; sound.play('lantern'); }
+      if (input.took('KeyV') && playing) player.shoulder = !player.shoulder;
       player.bob = settings.bob;
       player.update(dt, input, settings.sensitivity, lerp(1, 0.62, cold), burden, !playing || (this.held > 0 && !!this.target?.hold));
       if (playing) { this.time += dt; this.interact(dt); this.survive(dt, cold); }
       SCREEN.cold.value += (cold - SCREEN.cold.value) * Math.min(1, dt * 2);
     }
+    this.hands.update(dt, player, this.mode !== 'title');
     this.world(dt);
-    this.hands.update(dt, player);
     if (this.mode === 'won' || this.mode === 'lost') this.finish(dt);
     else SCREEN.fade.value = Math.max(0, SCREEN.fade.value - dt * 0.7);
 
     const l = this.listening, inside = this.inside();
-    l.eye = camera.position; l.yaw = camera.rotation.y; l.pitch = camera.rotation.x;
+    l.eye = this.mode === 'title' ? camera.position : player.eye; l.yaw = camera.rotation.y; l.pitch = camera.rotation.x;
     l.wind = U.wind.value; l.rain = U.rain.value; l.indoors += ((inside ? (this.doorOpen ? 0.62 : 1) : 0) - l.indoors) * Math.min(1, dt * 3.5);
     l.cold = SCREEN.cold.value * (this.mode === 'lost' ? Math.max(0, 1 - this.end / 4) : 1); l.exertion = this.mode === 'play' ? player.exertion : 0;
     l.fires[0].level = this.stove; l.fires[1].level = this.camp; l.generator.level = this.engine; l.crank = this.cranking ? clamp(this.hz / 50, 0.15, 1.2) : 0;
@@ -252,7 +253,7 @@ export class Game {
     sound.update(dt, l);
     this.cranking = 0;
     // Breath shows more the colder and more tired the player is, and hardly at all by the stove
-    BREATH.age.value = (BREATH.age.value + dt / lerp(3.7, 1.7, l.exertion)) % 1;
+    BREATH.age.value = (BREATH.age.value + dt / lerp(3.7, 1.55, Math.max(l.exertion, Math.min(1, player.speed / 5)))) % 1;
     BREATH.amount.value += ((this.mode !== 'play' ? 0 : inside ? 0.08 : 0.42 + 0.5 * l.cold + 0.2 * l.exertion) - BREATH.amount.value) * Math.min(1, dt * 2);
     ui.warmth(this.mode === 'title' ? 1 : this.warmth);
     // Eyes adjust to the darker room
@@ -263,7 +264,7 @@ export class Game {
   private adapt = 1;
 
   inside(): boolean {
-    const p = this.w.camera.position, f = this.w.cabin.floor;
+    const p = this.mode === 'title' ? this.w.camera.position : this.w.player.eye, f = this.w.cabin.floor;
     return Math.abs(p.x) < 3 && Math.abs(p.z) < 2.6 && p.y > f && p.y < f + 4;
   }
 
@@ -282,7 +283,8 @@ export class Game {
     for (const u of this.uses) {
       const d = this.tmp.copy(u.at).sub(player.eye).length();
       if (d > (u.reach ?? 2.3) || u.text() === null) continue;
-      const c = this.tmp.dot(this.look) / Math.max(d, 0.05), v = c + (d < 0.7 ? 0.05 : 0);
+      if (player.third) this.tmp.copy(u.at).sub(camera.position);
+      const c = this.tmp.dot(this.look) / Math.max(player.third ? this.tmp.length() : d, 0.05), v = c + (d < 0.7 ? 0.05 : 0);
       // Close things take up more of the view, so they need less careful aim
       if (c > lerp(0.86, 0.955, smooth(0.6, 2, d)) && v > score && physics.clear(player.eye.x, player.eye.y, player.eye.z, u.at.x, u.at.y, u.at.z)) { best = u; score = v; }
     }
@@ -404,7 +406,7 @@ export class Game {
       this.auxLight.position.set(-1.9, c.floor + 1.55, 0.1).lerp(this.tmp.copy(c.lamp), 1 - day);
       this.auxLight.color.copy(U.fogColor.value).lerp(WHITE, 0.35).lerp(LAMPLIGHT, 1 - day);
       this.auxLight.intensity = this.inside() ? lerp(2.6 * flick, 1.7, day) : 0;
-      if (!this.inside()) { this.auxLight.position.copy(camera.position); this.auxLight.position.y -= 0.3; this.auxLight.color.copy(LAMPLIGHT); this.auxLight.intensity = this.hands.glow; }
+      if (!this.inside()) { this.auxLight.position.copy(this.hands.lightCenter); this.auxLight.color.copy(LAMPLIGHT); this.auxLight.intensity = this.hands.glow; }
     }
     const blink = this.done === 3 ? 1 : 0.55 + 0.45 * Math.sign(Math.sin(t * 2.6));
     for (const [k, r] of [['A', s.A], ['B', s.B], ['C', s.C]] as const) r.lamp.emissiveIntensity = this.relay[k] === 2 ? 9 : 5 * blink + 0.4;

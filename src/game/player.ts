@@ -55,6 +55,10 @@ export class Input {
 export class Player {
   readonly feet = new THREE.Vector3();
   readonly eye = new THREE.Vector3();
+  shoulder = false;
+  third = false;
+  private readonly boom = new THREE.Vector3();
+  private distance = 0;
   yaw = 0;
   pitch = 0;
   /** 0 rested, 1 out of breath. */
@@ -72,6 +76,9 @@ export class Player {
   private stride = 0;
   private lastFoot = 0;
   private low = false;
+  get crouched() { return this.low; }
+  sprinting = false;
+  backwards = false;
   private eyeH = 1.62;
   private dip = 0;
   private smoothY = 0;
@@ -81,6 +88,7 @@ export class Player {
   constructor(private readonly physics: Physics, private readonly camera: THREE.PerspectiveCamera, private readonly floor: { y: number; hx: number; z0: number; z1: number }) {}
 
   place(x: number, y: number, z: number, yaw: number): void {
+    this.third = false; this.distance = 0;
     this.physics.place(x, y, z);
     this.now.x = x; this.now.y = y; this.now.z = z;
     this.prev.set(x, y, z); this.feet.set(x, y, z);
@@ -108,6 +116,8 @@ export class Player {
     const f = frozen ? 0 : Number(input.has('KeyW', 'ArrowUp')) - Number(input.has('KeyS', 'ArrowDown'));
     const s = frozen ? 0 : Number(input.has('KeyD', 'ArrowRight')) - Number(input.has('KeyA', 'ArrowLeft'));
     const len = Math.hypot(f, s) || 1, running = input.has('ShiftLeft', 'ShiftRight') && f > 0 && !this.low && this.exertion < 0.98;
+    this.sprinting = running;
+    this.backwards = f < 0;
     const ground = this.surface(), wade = ground === 'water' ? 0.55 : 1;
     const top = (this.low ? 1.1 : running ? 4.1 * burden : 1.9) * slow * wade * (f < 0 ? 0.75 : 1);
     const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
@@ -121,6 +131,7 @@ export class Player {
       this.prev.set(this.now.x, this.now.y, this.now.z);
       const k = 1 - Math.exp(-STEP / (this.physics.grounded ? 0.07 : 0.4));
       this.vx += (wx - this.vx) * k; this.vz += (wz - this.vz) * k;
+      if (this.physics.grounded && !f && !s) this.vx = this.vz = 0;
       this.vy = this.physics.grounded && this.vy <= 0 ? -1.2 : Math.max(-30, this.vy - (this.vy > 0 ? 9.8 : 14.5) * STEP);
       const falling = this.vy, went = this.physics.step(this.vx * STEP, this.vy * STEP, this.vz * STEP, this.now);
       if (this.physics.grounded) {
@@ -146,6 +157,15 @@ export class Player {
     this.bobAmount += ((this.bob && this.physics.grounded ? Math.min(1, this.speed / 4) : 0) - this.bobAmount) * (1 - Math.exp(-dt * 8));
     this.phase = (this.stride / stepLength) * Math.PI;
     this.apply();
+    this.third = false;
+    if (this.shoulder) {
+      const boom = this.boom.set(-.56,.08,1.72).applyQuaternion(this.camera.quaternion);
+      const length = boom.length();
+      const limit = this.physics.cameraDistance(this.eye,boom.normalize(),length);
+      this.distance = Math.min(limit,this.distance+dt*5);
+      this.third = this.distance>.64;
+      if(this.third) this.camera.position.addScaledVector(boom,this.distance);
+    } else this.distance=0;
   }
 
   /** Walking rhythm: one half-turn per step. */

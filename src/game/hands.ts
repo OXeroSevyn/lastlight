@@ -1,19 +1,25 @@
 import * as THREE from 'three/webgpu';
+import { Technician } from './technician';
+import { T } from '../gfx/tsl';
 import { model } from '../gfx/assets';
 import { U } from '../gfx/world-uniforms';
-import { LAMP } from '../world/weather';
+import { LAMP, BREATH, buildBreath } from '../world/weather';
 import type { Player } from './player';
 
 type Item = 'fuse' | 'can' | 'coil';
 
 /** What the player carries: the lantern on the left, a part on the right. Both trail behind the view a little. */
 export class Hands {
+  readonly actor = new Technician();
   lantern = false;
   /** How strongly the lantern lights what is around the player, for the shared fill light. */
   glow = 0;
+  readonly lightCenter = new THREE.Vector3();
   private readonly rig = new THREE.Group();
   private readonly lamp = new THREE.Group();
   private readonly spot = new THREE.SpotLight(0xffb469, 0, 38, 1.02, 0.95, 1.7);
+  private readonly puff = buildBreath(true);
+  private readonly chimney = new THREE.MeshBasicNodeMaterial({transparent:true, depthWrite:false, fog:false});
   private readonly flame: THREE.Mesh;
   private readonly carried: Record<Item, THREE.Object3D>;
   private current: Item | null = null;
@@ -24,10 +30,17 @@ export class Hands {
 
   constructor(scene: THREE.Scene, private readonly camera: THREE.PerspectiveCamera, source: Record<Item, THREE.Object3D>) {
     const body = model('Lantern_01');
-    body.traverse((o) => { o.castShadow = false; });
+    body.traverse((o) => {
+      o.castShadow = false;
+      if ((o as THREE.Mesh).isMesh && /glass/i.test(o.name)) (o as THREE.Mesh).material = this.chimney;
+    });
+    // A bright wick behind tinted glass with a darker rim.
+    const edge = T.normalView.z.abs().clamp(0,1);
+    this.chimney.colorNode = T.mix(T.vec3(.65,.14,.018),T.vec3(3.8,1.18,.16),edge.pow(2)).mul(LAMP);
+    scene.add(this.puff);
     body.position.y = -0.29;
     this.flame = new THREE.Mesh(new THREE.SphereGeometry(0.013, 12, 10).scale(1, 1.9, 1), new THREE.MeshBasicNodeMaterial({ color: new THREE.Color(9, 4.6, 1.5), fog: false }));
-    this.flame.position.y = -0.165;
+    this.flame.position.y = -0.195;
     this.lamp.add(body, this.flame);
     this.spot.castShadow = true;
     this.spot.shadow.mapSize.set(1024, 1024);
@@ -56,9 +69,9 @@ export class Hands {
   hide(item: Item): void { this.carried[item].visible = false; if (this.current === item) this.current = null; }
   reset(): void { this.lantern = false; this.raise = this.lit = 0; for (const k of ['fuse', 'can', 'coil'] as const) this.carried[k].visible = false; this.current = null; this.rig.quaternion.copy(this.camera.quaternion); }
 
-  update(dt: number, player: Player): void {
+  update(dt: number, player: Player, active:boolean): void {
     const t = U.time.value, a = player.sway;
-    this.rig.position.copy(this.camera.position);
+    this.rig.position.copy(active ? player.eye : this.camera.position);
     if (this.rig.quaternion.angleTo(this.camera.quaternion) > 0.5) this.rig.quaternion.slerp(this.camera.quaternion, 0.6);
     this.rig.quaternion.slerp(this.camera.quaternion, 1 - Math.exp(-dt * 15));
     this.raise += ((this.lantern ? 1 : 0) - this.raise) * (1 - Math.exp(-dt * 6));
@@ -67,10 +80,29 @@ export class Hands {
     this.lamp.visible = this.raise > 0.01;
     // On a narrow screen both hands move in, so they stay in the picture
     const half = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * this.camera.aspect;
-    this.lamp.position.set(-Math.min(0.36, half * 0.4) + Math.sin(player.phase) * 0.012 * a, -0.2 - (1 - this.raise) * 0.5 + Math.sin(player.phase * 2) * 0.009 * a, -0.62);
-    this.lamp.rotation.set(Math.sin(player.phase * 2) * 0.05 * a, 0.5, Math.sin(player.phase) * 0.09 * a + Math.sin(t * 1.3) * 0.012);
+    this.lamp.position.set(-Math.min(0.34, half * 0.42) + Math.sin(player.phase) * 0.012 * a, -0.065 - (1 - this.raise) * 0.5 + Math.sin(player.phase * 2) * 0.009 * a, -0.81);
+    this.lamp.rotation.set(Math.sin(player.phase * 2) * 0.05 * a, 0.12, Math.sin(player.phase) * 0.09 * a + Math.sin(t * 1.3) * 0.012);
+    const breath = Math.sin(BREATH.age.value*Math.PI*2);
+    this.lamp.position.y += breath*.007*(1+player.exertion);
+    this.actor.update(dt,player,player.third,active,this.raise,this.rig,this.lamp,!!this.current);
+    BREATH.third.value = active && player.third ? 1 : 0;
+    this.puff.visible = !!BREATH.third.value;
+    if(this.puff.visible) {
+      this.actor.mouth.getWorldPosition(this.puff.position);
+      const grow = Math.pow(BREATH.age.value,.65), distance = .06+grow*.55;
+      this.puff.position.x -= Math.sin(player.yaw)*distance;
+      this.puff.position.z -= Math.cos(player.yaw)*distance;
+      this.puff.position.y += grow*.14;
+      this.puff.scale.setScalar(.055+grow*.29);
+      this.puff.quaternion.copy(this.camera.quaternion);
+    }
+    this.chimney.opacity = .14+.45*this.lit*flick;
+
+    this.spot.position.copy(this.lamp.position);
+    this.spot.position.y -= .14;
     this.flame.visible = this.lit > 0.05;
     this.flame.scale.setScalar(0.7 + this.lit * 0.3 * flick);
+    this.flame.getWorldPosition(this.lightCenter);
     this.spot.intensity = 30 * this.lit * flick;
     this.glow = this.lit * flick;
     LAMP.value = this.lit;
