@@ -1,0 +1,122 @@
+import type * as Rapier from '@dimforge/rapier3d-compat';
+import type { BoxBody } from '../world/builder';
+import type { RockBody, TreeBody } from '../world/vegetation';
+import { height, physicsGrid, PLAY } from '../world/layout';
+
+type R = typeof Rapier;
+export const RADIUS = 0.3, STAND = 0.55, CROUCH = 0.22;
+
+/** Everything solid, and the capsule that walks among it. */
+export class Physics {
+  private readonly world: Rapier.World;
+  private readonly body: Rapier.RigidBody;
+  private readonly capsule: Rapier.Collider;
+  private readonly control: Rapier.KinematicCharacterController;
+  private door: Rapier.Collider | null = null;
+  private readonly move = { x: 0, y: 0, z: 0 };
+  private half = STAND;
+  grounded = false;
+
+  static async create(): Promise<Physics> {
+    const r = await import('@dimforge/rapier3d-compat');
+    await r.init();
+    return new Physics(r);
+  }
+
+  private constructor(private readonly r: R) {
+    this.world = new r.World({ x: 0, y: -9.81, z: 0 });
+    this.world.timestep = 1 / 60;
+    const g = physicsGrid();
+    this.world.createCollider(r.ColliderDesc.heightfield(g.cells, g.cells, g.data, { x: g.size, y: 1, z: g.size }));
+    // Invisible limits just inside the dense trees
+    for (const s of [-1, 1]) {
+      this.world.createCollider(r.ColliderDesc.cuboid(1, 120, PLAY + 4).setTranslation(s * (PLAY + 1), 60, 0));
+      this.world.createCollider(r.ColliderDesc.cuboid(PLAY + 4, 120, 1).setTranslation(0, 60, s * (PLAY + 1)));
+    }
+    this.body = this.world.createRigidBody(r.RigidBodyDesc.kinematicPositionBased());
+    this.capsule = this.world.createCollider(r.ColliderDesc.capsule(STAND, RADIUS), this.body);
+    const c = this.world.createCharacterController(0.02);
+    c.enableAutostep(0.32, 0.12, false);
+    c.enableSnapToGround(0.3);
+    c.setMaxSlopeClimbAngle((50 * Math.PI) / 180);
+    c.setMinSlopeSlideAngle((56 * Math.PI) / 180);
+    this.control = c;
+  }
+
+  addBoxes(list: BoxBody[]): void {
+    for (const b of list) this.world.createCollider(this.r.ColliderDesc.cuboid(b.hx, b.hy, b.hz).setTranslation(b.x, b.y, b.z).setRotation(b.q));
+  }
+
+  addTrees(list: TreeBody[]): void {
+    for (const t of list) this.world.createCollider(this.r.ColliderDesc.cylinder(t.h > 1 ? 2 : t.h, t.r).setTranslation(t.x, t.y + (t.h > 1 ? 1.7 : 0), t.z));
+  }
+
+  addRocks(list: RockBody[]): void {
+    for (const k of list) {
+      const p = k.geometry.getAttribute('position'), stride = Math.max(1, Math.floor(p.count / 260)), pts: number[] = [];
+      const c = Math.cos(k.yaw), s = Math.sin(k.yaw), side = Math.sin(k.phase * 5);
+      for (let i = 0; i < p.count; i += stride) { // same placement as the shader in scatter.ts
+        const x = p.getX(i) * k.s, y = p.getY(i) * k.s, z = p.getZ(i) * k.s, lean = y * k.lean;
+        pts.push(x * c + z * s + lean + k.x, y + k.y, z * c - x * s + lean * side + k.z);
+      }
+      const hull = this.r.ColliderDesc.convexHull(new Float32Array(pts));
+      if (hull) this.world.createCollider(hull);
+    }
+  }
+
+  setDoor(b: { x: number; y: number; z: number; hx: number; hy: number; hz: number }): void {
+    this.door = this.world.createCollider(this.r.ColliderDesc.cuboid(b.hx, b.hy, b.hz).setTranslation(b.x, b.y, b.z));
+  }
+  doorSolid(on: boolean): void { this.door?.setEnabled(on); }
+
+  /** Feet position to capsule centre. */
+  private get lift(): number { return this.half + RADIUS + 0.02; }
+
+  place(x: number, feet: number, z: number): void {
+    this.half = STAND;
+    this.capsule.setHalfHeight(STAND);
+    this.body.setTranslation({ x, y: feet + this.lift, z }, true);
+    this.body.setNextKinematicTranslation({ x, y: feet + this.lift, z });
+    this.world.step();
+    this.grounded = true;
+  }
+
+  /** Changes height with the feet staying put. Refuses to stand up under something low. */
+  crouch(on: boolean): boolean {
+    const want = on ? CROUCH : STAND;
+    if (want === this.half) return on;
+    const t = this.body.translation(), feet = t.y - this.lift;
+    if (!on) {
+      const ray = new this.r.Ray({ x: t.x, y: t.y, z: t.z }, { x: 0, y: 1, z: 0 });
+      if (this.world.castRay(ray, STAND * 2 + RADIUS + 0.05, true, undefined, undefined, this.capsule)) return true;
+    }
+    this.half = want;
+    this.capsule.setHalfHeight(want);
+    this.body.setTranslation({ x: t.x, y: feet + this.lift, z: t.z }, true);
+    return on;
+  }
+
+  /** One fixed step. Writes the new feet position into `out` and returns how far it really went. */
+  step(dx: number, dy: number, dz: number, out: { x: number; y: number; z: number }): number {
+    this.move.x = dx; this.move.y = dy; this.move.z = dz;
+    this.control.computeColliderMovement(this.capsule, this.move);
+    const m = this.control.computedMovement(), t = this.body.translation();
+    this.grounded = this.control.computedGrounded();
+    let y = t.y + m.y;
+    // Never fall through the ground, whatever else goes wrong
+    const floor = height(t.x + m.x, t.z + m.z) + this.lift - 0.06;
+    if (y < floor) { y = floor; this.grounded = true; }
+    this.body.setNextKinematicTranslation({ x: t.x + m.x, y, z: t.z + m.z });
+    this.world.step();
+    out.x = t.x + m.x; out.y = y - this.lift; out.z = t.z + m.z;
+    return Math.hypot(m.x, m.z);
+  }
+
+  /** True when nothing solid stands between two points. */
+  clear(ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean {
+    const dx = bx - ax, dy = by - ay, dz = bz - az, l = Math.hypot(dx, dy, dz);
+    if (l < 0.5) return true;
+    const ray = new this.r.Ray({ x: ax, y: ay, z: az }, { x: dx / l, y: dy / l, z: dz / l });
+    return !this.world.castRay(ray, l - 0.45, false, undefined, undefined, this.capsule);
+  }
+}

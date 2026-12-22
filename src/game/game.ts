@@ -1,0 +1,443 @@
+import * as THREE from 'three/webgpu';
+import type { Atmosphere } from '../gfx/atmosphere';
+import { SCREEN } from '../gfx/pipeline';
+import { U } from '../gfx/world-uniforms';
+import type { Listening, P3, Sound } from '../audio/audio';
+import type { Settings, UI } from '../ui/ui';
+import type { Cabin } from '../world/cabin';
+import type { Relay, Sites } from '../world/sites';
+import { BREATH } from '../world/weather';
+import { clamp, lerp, smooth } from '../world/noise';
+import { STREAM, STREAM_Y } from '../world/layout';
+import { Hands } from './hands';
+import type { Physics } from './physics';
+import type { Input, Player } from './player';
+
+type Mode = 'title' | 'play' | 'pause' | 'won' | 'lost';
+type Item = 'fuse' | 'can' | 'coil';
+interface Use {
+  at: THREE.Vector3;
+  reach?: number;
+  /** What the prompt says, or null when there is nothing to do here. */
+  text(): string | null;
+  /** Seconds the key must be held. */
+  hold?: number;
+  act(): void;
+  /** Runs while the key is held, for actions that are not a simple timer. */
+  during?(dt: number): number;
+  start?(): void;
+  /** The key was let go too early. */
+  stop?(): void;
+}
+
+const NAMES: Record<Item, string> = { fuse: 'Fuse', can: 'Fuel can', coil: 'Cable' };
+const GREEN = new THREE.Color(0x3dff6e), RED = new THREE.Color(0xff2a10);
+const STORM = [0, 0.36, 0.64, 0.92];
+
+export interface World { camera: THREE.PerspectiveCamera; scene: THREE.Scene; atmosphere: Atmosphere; cabin: Cabin; sites: Sites; physics: Physics; player: Player; input: Input; sound: Sound; ui: UI; settings: Settings; calm: boolean }
+
+export class Game {
+  mode: Mode = 'title';
+  /** Keeps the title camera where it was put, for fixed pictures. */
+  still = false;
+  warmth = 1;
+  time = 0;
+  /** Progress of each relay: 0 needs its part, 1 part fitted, 2 running. */
+  readonly relay = { A: 0, B: 0, C: 0 };
+  readonly items: Record<Item, 'world' | 'held' | 'used'> = { fuse: 'world', can: 'world', coil: 'world' };
+  readonly hands: Hands;
+  private readonly uses: Use[];
+  private target: Use | null = null;
+  private held = 0;
+  private spent = false;
+  private doorOpen = false;
+  private doorAngle = 0;
+  private lidOpen = 0;
+  private lidWanted = 0;
+  private readonly lidHome = new THREE.Vector3();
+  private stove = 0.55;
+  private camp = 0;
+  private hz = 0;
+  private tuned = 0;
+  private crankTurn = 0;
+  private cranking = 0;
+  private pulls = 0;
+  private pullT = 9;
+  private leverT = 0;
+  private lightning = 12;
+  private engine = 0;
+  private end = 0;
+  private titleT = 0;
+  private seenMap = false;
+  private warned = false;
+  private readonly drunk = new Set<THREE.Object3D>();
+  private readonly fireLight = new THREE.PointLight(0xff8a3c, 0, 13, 2);
+  private readonly auxLight = new THREE.PointLight(0xffffff, 0, 11, 2);
+  private readonly listening: Listening;
+  private readonly tmp = new THREE.Vector3();
+  private readonly look = new THREE.Vector3();
+
+  constructor(private readonly w: World) {
+    const { cabin: c, sites: s, scene } = w;
+    scene.add(this.fireLight, this.auxLight);
+    this.hands = new Hands(scene, w.camera, { fuse: s.fuse, can: s.can, coil: s.coil });
+    this.lidHome.copy(s.lid.position);
+    this.listening = {
+      eye: w.player.eye, yaw: 0, pitch: 0, wind: 0, rain: 0, indoors: 0, cold: 0, exertion: 0,
+      fires: [{ x: c.stove.x, y: c.stove.y, z: c.stove.z, level: 0 }, { x: s.fire.at.x, y: s.fire.at.y, z: s.fire.at.z, level: 0 }],
+      stream: { x: 0, y: 0, z: 0 }, generator: { x: s.B.cap.x, y: s.B.cap.y, z: s.B.cap.z, level: 0 },
+      relays: [s.A, s.B, s.C].map((r) => ({ x: r.work.x, y: r.work.y, z: r.work.z, level: 0 })), crank: 0, crankAt: s.C.crank.position,
+    };
+    this.uses = this.makeUses();
+    w.player.onStep = (surface, loud) => w.sound.step(surface, loud, U.wet.value);
+    w.player.onLand = () => w.sound.play('land');
+    this.reset();
+  }
+
+  get done(): number { return Number(this.relay.A === 2) + Number(this.relay.B === 2) + Number(this.relay.C === 2); }
+
+  // ---------------------------------------------------------------- what can be used
+
+  private makeUses(): Use[] {
+    const { cabin: c, sites: s, ui, sound } = this.w;
+    const say = (text: string, seconds = 5) => ui.caption(null, text, seconds, true);
+    const take = (item: Item) => {
+      this.items[item] = 'held';
+      s[item].visible = false;
+      sound.play('pickup');
+      this.hands.show(item);
+      this.carry();
+    };
+    const drink = (o: THREE.Object3D): Use => ({
+      at: o.position.clone().add(new THREE.Vector3(0, 0.15, 0)),
+      text: () => (this.drunk.has(o) || this.warmth > 0.92 ? null : 'Drink from the flask'), hold: 1.6,
+      act: () => { this.drunk.add(o); this.warmth = Math.min(1, this.warmth + 0.4); sound.play('drink'); say('Still warm. That helps.', 3); },
+    });
+    const live = (k: 'A' | 'B' | 'C', r: Relay) => {
+      this.relay[k] = 2;
+      this.paint(r, true);
+      sound.play('static', r.work);
+      const lines = [`Relay ${k} is on the air. Two to go, and the front is moving faster than forecast.`, `Relay ${k} is up. One left. You're losing the light, so keep that lantern close.`, `All three are holding. Get back to the station and send while you still can.`];
+      ui.caption('Valley control', lines[this.done - 1], 7.5);
+    };
+    return [
+      { at: c.doorPoint, reach: 2.1, text: () => (this.doorOpen ? 'Close the door' : 'Open the door'), act: () => { this.doorOpen = !this.doorOpen; sound.play(this.doorOpen ? 'doorOpen' : 'doorClose', c.doorPoint); } },
+      { at: c.radio, text: () => (this.done === 3 ? 'Send the transmission' : null), hold: 5, start: () => sound.transmit(5), stop: () => sound.hush(), act: () => this.win() },
+      { at: c.radio, text: () => (this.done < 3 ? 'Call valley control' : null), act: () => { sound.play('static', c.radio); ui.caption('Valley control', this.advice(), 7, true); } },
+      { at: c.map, reach: 2.6, text: () => (this.seenMap ? null : 'Study the map'), act: () => { this.seenMap = true; sound.play('paper', c.map); say('A is east. B is west, over the stream. C is on the ridge to the north-east. The trails are signed.', 8); } },
+      { at: c.note, text: () => 'Read the note', act: () => { sound.play('paper', c.note); say('Relay A: fuse blown, spare in the tool shed. Relay B: tank dry, fuel at the old camp. Relay C: cable cut, spool at the north cache.', 10); } },
+      { at: c.stove, text: () => (this.stove < 0.75 ? 'Add wood to the stove' : null), hold: 0.9, act: () => { this.stove = 1; sound.play('lid', c.stove); } },
+      { at: s.fire.at, reach: 2.4, text: () => (this.camp < 0.25 ? 'Light the fire' : null), hold: 1.6, start: () => sound.play('match', s.fire.at), act: () => { this.camp = 1; } },
+      drink(c.thermos), ...s.thermos.map((t) => drink(t.mesh)),
+
+      { at: s.fuse.position, text: () => (this.items.fuse === 'world' ? 'Take the fuse' : null), act: () => take('fuse') },
+      { at: s.can.position.clone().add(new THREE.Vector3(0, 0.3, 0)), text: () => (this.items.can === 'world' ? 'Take the fuel can' : null), act: () => take('can') },
+      { at: s.crateAt, text: () => (this.lidWanted ? null : 'Open the crate'), act: () => { this.lidWanted = 1; sound.play('lid', s.crateAt); } },
+      { at: s.coil.position, text: () => (this.lidWanted && this.items.coil === 'world' ? 'Take the cable' : null), act: () => take('coil') },
+
+      { at: s.A.slot, text: () => (this.relay.A > 0 ? null : this.items.fuse === 'held' ? 'Seat the fuse' : 'Check the fuse'), hold: 0.7, act: () => {
+        if (this.items.fuse !== 'held') { say('Burnt through. There should be a spare in the tool shed, south of the station.', 6); return; }
+        this.use('fuse'); this.relay.A = 1; s.A.fuse.visible = true; sound.play('fuse', s.A.slot); say('It clicks home. Now the switch.', 3.5);
+      } },
+      { at: s.A.lever.position, text: () => (this.relay.A === 1 ? 'Throw the switch' : null), act: () => { this.leverT = 0.0001; sound.play('lever', s.A.slot); live('A', s.A); } },
+
+      { at: s.B.cap, text: () => (this.relay.B > 0 ? null : this.items.can === 'held' ? 'Pour the fuel' : 'Check the tank'), hold: this.items.can === 'held' ? 3.4 : 0.5, start: () => { if (this.items.can === 'held') sound.playHeld('pour', s.B.cap); }, stop: () => sound.hush(), act: () => {
+        if (this.items.can !== 'held') { say('Bone dry. The old camp down the west trail kept a can of fuel.', 6); return; }
+        this.use('can'); this.relay.B = 1; say('Full enough. Pull the starter until it catches.', 4);
+      } },
+      { at: s.B.starterAt, text: () => (this.relay.B === 1 && this.pullT > 0.75 ? 'Pull the starter' : null), act: () => {
+        this.pullT = 0; this.pulls++;
+        if (this.pulls >= 4) { sound.play('engineStart', s.B.cap); live('B', s.B); } else sound.play('pull', s.B.cap);
+      } },
+
+      { at: s.C.socket, text: () => (this.relay.C > 0 ? null : this.items.coil === 'held' ? 'Connect the cable' : 'Check the cable'), hold: 1, act: () => {
+        if (this.items.coil !== 'held') { say('Cut clean through. A spool is stored at the north cache.', 6); return; }
+        this.use('coil'); this.relay.C = 1; s.C.cable.visible = true; sound.play('plug', s.C.socket); say('Now turn the crank and hold the needle in the green.', 5);
+      } },
+      { at: s.C.crank.position, reach: 2.4, text: () => (this.relay.C === 1 ? 'Turn the crank, keep the needle in the green' : null), act: () => undefined, during: () => {
+        this.cranking = 1;
+        return this.tuned / 3;
+      } },
+    ];
+  }
+
+  private advice(): string {
+    const { A, B, C } = this.relay;
+    if (A < 2) return A ? 'Fuse is in. Throw the switch on relay A.' : this.items.fuse === 'held' ? 'You have the fuse. Relay A is east, follow the signs.' : 'Start with relay A. The spare fuse is in the tool shed, down the south trail.';
+    if (B < 2) return this.items.can === 'held' ? 'Take that fuel to relay B, west over the bridge.' : B ? 'Relay B has fuel. Pull the starter.' : 'Relay B needs fuel. Try the old camp, west over the bridge and south.';
+    return this.items.coil === 'held' ? 'Take the cable up to relay C on the ridge.' : C ? 'Relay C is wired. Crank it up to fifty hertz and hold it there.' : 'Relay C needs its cable. The spool is at the north cache, on the way up.';
+  }
+
+  private use(item: Item): void { this.items[item] = 'used'; this.hands.hide(item); const left = (Object.keys(this.items) as Item[]).find((k) => this.items[k] === 'held'); if (left) this.hands.show(left); this.carry(); }
+  private carry(): void { this.w.ui.carrying((Object.keys(this.items) as Item[]).filter((k) => this.items[k] === 'held').map((k) => NAMES[k])); }
+  private paint(r: Relay, on: boolean): void {
+    for (const m of [r.lamp, r.panel]) { m.emissive.copy(on ? GREEN : RED); m.color.setHex(on ? 0x062010 : 0x220806); }
+    const i = [this.w.sites.A, this.w.sites.B, this.w.sites.C].indexOf(r as never);
+    this.w.cabin.lamps[i].emissive.copy(on ? GREEN : RED);
+  }
+
+  // ---------------------------------------------------------------- run control
+
+  reset(): void {
+    const { cabin: c, sites: s, player, physics, atmosphere, ui, sound } = this.w;
+    this.warmth = 1; this.time = 0; this.relay.A = this.relay.B = this.relay.C = 0;
+    this.items.fuse = this.items.can = this.items.coil = 'world';
+    s.fuse.visible = s.can.visible = s.coil.visible = true;
+    s.A.fuse.visible = s.C.cable.visible = false;
+    this.doorOpen = false; this.doorAngle = 0; this.lidOpen = this.lidWanted = 0;
+    this.stove = 0.55; this.camp = 0; this.hz = this.tuned = this.crankTurn = this.cranking = 0;
+    this.pulls = 0; this.pullT = 9; this.leverT = 0; this.lightning = 12; this.engine = 0; this.end = 0;
+    this.seenMap = this.warned = false; this.drunk.clear(); this.held = 0; this.spent = false; this.target = null;
+    for (const r of [s.A, s.B, s.C]) this.paint(r, false);
+    this.hands.reset();
+    atmosphere.storm = 0; U.wet.value = 0; U.rain.value = 0; SCREEN.fade.value = 0; SCREEN.cold.value = 0;
+    physics.doorSolid(true);
+    player.place(c.start.x, c.start.y, c.start.z, c.start.yaw);
+    sound.reset(); ui.reset(); this.carry();
+  }
+
+  begin(): void {
+    this.reset();
+    this.mode = 'play';
+    SCREEN.fade.value = 1;
+    this.w.ui.caption('Valley control', 'Last Light, this is valley control. All three of your relays are down, and there is a storm front due by nightfall.', 7.5);
+    this.w.ui.caption('Valley control', 'Get them running, then report in from the station set. There is a note on your table.', 6.5);
+  }
+
+  private win(): void {
+    if (this.mode !== 'play') return;
+    this.mode = 'won'; this.end = 0;
+    this.w.ui.prompt(null); this.w.input.release(); this.w.input.active = false;
+  }
+
+  private lose(): void {
+    this.mode = 'lost'; this.end = 0;
+    this.w.ui.prompt(null); this.w.input.release(); this.w.input.active = false;
+  }
+
+  /** Sets a weather state directly, for the title, fixed cameras and tests. */
+  weather(storm: number): void {
+    this.w.atmosphere.storm = storm;
+    U.rain.value = smooth(0.46, 0.8, storm);
+    U.wet.value = smooth(0.45, 0.75, storm);
+  }
+
+  // ---------------------------------------------------------------- every frame
+
+  update(dt: number): void {
+    const { player, input, ui, sound, camera, atmosphere, settings } = this.w;
+    if (this.mode === 'pause') return;
+    if (this.mode === 'title') this.titleView(dt);
+    else {
+      const cold = smooth(0.42, 0.02, this.warmth), playing = this.mode === 'play';
+      const burden = this.items.can === 'held' ? 0.82 : this.items.coil === 'held' ? 0.92 : 1;
+      if (input.took('KeyF') && playing) { this.hands.lantern = !this.hands.lantern; sound.play('lantern'); }
+      player.bob = settings.bob;
+      player.update(dt, input, settings.sensitivity, lerp(1, 0.62, cold), burden, !playing || (this.held > 0 && !!this.target?.hold));
+      if (playing) { this.time += dt; this.interact(dt); this.survive(dt, cold); }
+      SCREEN.cold.value += (cold - SCREEN.cold.value) * Math.min(1, dt * 2);
+    }
+    this.world(dt);
+    this.hands.update(dt, player);
+    if (this.mode === 'won' || this.mode === 'lost') this.finish(dt);
+    else SCREEN.fade.value = Math.max(0, SCREEN.fade.value - dt * 0.7);
+
+    const l = this.listening, inside = this.inside();
+    l.eye = camera.position; l.yaw = camera.rotation.y; l.pitch = camera.rotation.x;
+    l.wind = U.wind.value; l.rain = U.rain.value; l.indoors += ((inside ? (this.doorOpen ? 0.62 : 1) : 0) - l.indoors) * Math.min(1, dt * 3.5);
+    l.cold = SCREEN.cold.value * (this.mode === 'lost' ? Math.max(0, 1 - this.end / 4) : 1); l.exertion = this.mode === 'play' ? player.exertion : 0;
+    l.fires[0].level = this.stove; l.fires[1].level = this.camp; l.generator.level = this.engine; l.crank = this.cranking ? clamp(this.hz / 50, 0.15, 1.2) : 0;
+    l.relays[0].level = this.relay.A === 2 ? 1 : 0; l.relays[1].level = this.relay.B === 2 ? 1 : 0; l.relays[2].level = this.relay.C === 2 ? 1 : 0;
+    this.nearestWater(l.stream);
+    sound.update(dt, l);
+    this.cranking = 0;
+    // Breath shows more the colder and more tired the player is, and hardly at all by the stove
+    BREATH.age.value = (BREATH.age.value + dt / lerp(3.7, 1.7, l.exertion)) % 1;
+    BREATH.amount.value += ((this.mode !== 'play' ? 0 : inside ? 0.08 : 0.42 + 0.5 * l.cold + 0.2 * l.exertion) - BREATH.amount.value) * Math.min(1, dt * 2);
+    ui.warmth(this.mode === 'title' ? 1 : this.warmth);
+    // Eyes adjust to the darker room
+    this.adapt += ((inside ? lerp(1.9, 1.35, atmosphere.storm) : 1) - this.adapt) * Math.min(1, dt * 1.6);
+    atmosphere.update(dt, camera.position, this.adapt);
+    U.eye.value.copy(camera.position);
+  }
+  private adapt = 1;
+
+  inside(): boolean {
+    const p = this.w.camera.position, f = this.w.cabin.floor;
+    return Math.abs(p.x) < 3 && Math.abs(p.z) < 2.6 && p.y > f && p.y < f + 4;
+  }
+
+  private titleView(dt: number): void {
+    if (this.still) return;
+    this.titleT += dt;
+    const t = this.titleT * 0.035, cam = this.w.camera, f = this.w.cabin.floor;
+    cam.position.set(10.5 + Math.sin(t) * 1.6, f + 1.25 + Math.sin(t * 0.7) * 0.2, 13.6 + Math.cos(t) * 0.8);
+    cam.rotation.set(0.05, 0.72 + Math.sin(t * 0.8) * 0.09, 0, 'YXZ');
+  }
+
+  private interact(dt: number): void {
+    const { player, input, ui, physics, camera } = this.w;
+    camera.getWorldDirection(this.look);
+    let best: Use | null = null, score = 0;
+    for (const u of this.uses) {
+      const d = this.tmp.copy(u.at).sub(player.eye).length();
+      if (d > (u.reach ?? 2.3) || u.text() === null) continue;
+      const c = this.tmp.dot(this.look) / Math.max(d, 0.05), v = c + (d < 0.7 ? 0.05 : 0);
+      // Close things take up more of the view, so they need less careful aim
+      if (c > lerp(0.86, 0.955, smooth(0.6, 2, d)) && v > score && physics.clear(player.eye.x, player.eye.y, player.eye.z, u.at.x, u.at.y, u.at.z)) { best = u; score = v; }
+    }
+    if (best !== this.target && !(this.held > 0 && this.target && this.target.text() !== null && input.has('KeyE') && this.tmp.copy(this.target.at).distanceTo(player.eye) < 2.7)) { if (this.held > 0) this.target?.stop?.(); this.target = best; this.held = 0; this.spent = true; }
+    const t = this.target, key = input.has('KeyE');
+    if (!key) { if (this.held > 0) t?.stop?.(); this.held = 0; this.spent = false; }
+    ui.dot(!!t);
+    const text = t?.text() ?? null;
+    if (!t || text === null) { ui.prompt(null); input.pressed.delete('KeyE'); return; }
+    if (t.during) {
+      const p = key ? t.during(dt) : this.tuned / 3;
+      ui.prompt('Hold E', text, p);
+    } else if (t.hold) {
+      const need = t.at === this.w.sites.B.cap && this.items.can === 'held' ? 3.4 : t.hold;
+      if (key && !this.spent) {
+        if (this.held === 0) t.start?.();
+        this.held += dt;
+        if (this.held >= need) { this.held = 0; this.spent = true; t.act(); if (this.mode !== 'play') return; }
+      }
+      ui.prompt('Hold E', text, this.held / need);
+    } else {
+      ui.prompt('E', text);
+      if (input.took('KeyE')) { this.spent = true; t.act(); }
+    }
+    input.pressed.delete('KeyE');
+  }
+
+  private survive(dt: number, cold: number): void {
+    const { player, sites: s, ui, atmosphere } = this.w, storm = atmosphere.storm;
+    let rate: number;
+    if (this.inside()) rate = 0.004 + this.stove * 0.022 - (this.doorOpen ? 0.004 : 0);
+    else {
+      rate = -(0.0007 + 0.0031 * storm + 0.0013 * U.rain.value) * (player.speed > 3 ? 0.85 : 1);
+      if (player.surface() === 'water') rate -= 0.006;
+      const d = player.eye.distanceTo(s.fire.at);
+      if (d < 4.2) rate += this.camp * 0.03 * smooth(4.2, 1.6, d);
+    }
+    this.warmth = clamp(this.warmth + rate * dt, 0, 1);
+    if (!this.warned && this.warmth < 0.4) { this.warned = true; ui.caption(null, 'Your hands are going numb. Find a fire, or something hot to drink.', 5); }
+    if (this.warmth > 0.7) this.warned = false;
+    if (this.warmth <= 0 && cold > 0.9) this.lose();
+  }
+
+  /** Weather, moving parts and lights. Also runs behind the title screen. */
+  private world(dt: number): void {
+    const { atmosphere: atm, cabin: c, sites: s, physics, player, sound, camera } = this.w;
+    if (this.mode === 'play') {
+      const goal = Math.min(1, STORM[this.done] + Math.min(0.08, this.time / 7000));
+      atm.storm += clamp(goal - atm.storm, -dt * 0.05, dt * 0.0085);
+      U.rain.value = smooth(0.46, 0.8, atm.storm);
+      U.wet.value = clamp(U.wet.value + (U.rain.value > 0.02 ? U.rain.value / 50 : -1 / 150) * dt, 0, 1);
+    }
+    const t = (U.time.value += dt), gust = Math.sin(t * 0.31) * 0.5 + Math.sin(t * 0.83 + 1) * 0.3 + Math.sin(t * 2.1) * 0.12;
+    U.windPrev.value = U.wind.value; U.windPhasePrev.value = U.windPhase.value;
+    const wind = lerp(0.2, 0.92, atm.storm) * (1 + gust * 0.26);
+    U.wind.value += (wind - U.wind.value) * Math.min(1, dt * 1.5);
+    U.rainDrift.value += dt * U.wind.value * 5.5;
+    U.windPhase.value += dt * (0.7 + U.wind.value * 1.5);
+
+    if (atm.storm > 0.68 && this.mode !== 'title') {
+      this.lightning -= dt;
+      if (this.lightning <= 0) {
+        const far = Math.random();
+        this.lightning = lerp(11, 30, Math.random()) * lerp(1.3, 0.75, atm.storm);
+        atm.strike(lerp(0.75, 0.22, far) * (this.w.calm ? 0.3 : 1));
+        sound.thunder(lerp(350, 3200, far));
+      }
+    }
+
+    // Door and crate lid
+    const want = this.doorOpen ? 1 : 0;
+    this.doorAngle += clamp(want - this.doorAngle, -dt * 1.9, dt * 1.7);
+    const ease = this.doorAngle * this.doorAngle * (3 - 2 * this.doorAngle);
+    c.door.rotation.y = -ease * 1.75;
+    physics.doorSolid(this.doorAngle < 0.35 && !(Math.abs(player.feet.x - c.doorBody.x) < 0.8 && Math.abs(player.feet.z - c.doorBody.z) < 0.33));
+    this.lidOpen += (this.lidWanted - this.lidOpen) * Math.min(1, dt * 4);
+    s.lid.position.copy(this.lidHome); s.lid.position.x += this.lidOpen * 0.33; s.lid.position.y += Math.sin(this.lidOpen * Math.PI) * 0.12 - this.lidOpen * 0.02;
+    s.lid.rotation.z = this.lidOpen * 0.35;
+
+    // Relay parts
+    if (this.leverT > 0) this.leverT = Math.min(1, this.leverT + dt * 5);
+    s.A.lever.rotation.x = lerp(0.9, -0.75, this.leverT);
+    this.pullT += dt;
+    const pull = this.pullT < 0.7 ? Math.sin(Math.min(1, this.pullT / 0.7) * Math.PI) : 0;
+    s.B.starter.position.copy(s.B.starterAt); s.B.starter.translateZ(pull * 0.42);
+    this.engine += ((this.relay.B === 2 ? 1 : 0) - this.engine) * Math.min(1, dt * 0.8);
+    s.B.body.position.y = s.B.cap.y - 0.66 + (this.engine > 0.1 ? Math.sin(t * 71) * 0.0016 * this.engine : 0);
+    if (this.relay.C === 1) {
+      this.hz += this.cranking ? (66 - this.hz) * dt * 0.34 : -(4 + this.hz * 0.16) * dt;
+      this.hz = Math.max(0, this.hz);
+      const good = this.hz > 46.5 && this.hz < 53.5;
+      this.tuned = clamp(this.tuned + (good ? dt : -dt * 0.7), 0, 3);
+      if (this.tuned >= 3) {
+        this.relay.C = 2; this.paint(s.C, true); sound.play('static', s.C.work);
+        const lines = ['Relay C is on the air. Two to go, and the front is moving faster than forecast.', "Relay C is up. One left. You're losing the light, so keep that lantern close.", 'All three are holding. Get back to the station and send while you still can.'];
+        this.w.ui.caption('Valley control', lines[this.done - 1], 7.5);
+      }
+    } else if (this.relay.C === 2) this.hz += (50 - this.hz) * Math.min(1, dt * 3);
+    this.crankTurn += this.hz * dt * (this.relay.C === 2 ? 0 : 0.16);
+    s.C.crank.rotation.x = this.crankTurn;
+    s.C.needle.rotation.z = -((clamp(this.hz + Math.sin(t * 23) * 0.25, 18, 62) - 40) / 40) * 0.75 * Math.PI;
+
+    // Fires burn down, faster in the rain
+    if (this.mode === 'play') { this.stove = Math.max(0.18, this.stove - dt / 420); this.camp = Math.max(0, this.camp - (dt / 240) * (1 + U.rain.value)); }
+    s.stoveLevel.value = this.stove * 0.8; s.fire.level.value = smooth(0, 0.3, this.camp); s.fire.flame.visible = this.camp > 0.01;
+    s.fire.flame.scale.setScalar(0.55 + this.camp * 0.45);
+    const flick = 0.82 + Math.sin(t * 11.3) * 0.07 + Math.sin(t * 17.9 + 2) * 0.06 + Math.sin(t * 5.1) * 0.05;
+    const atCamp = camera.position.distanceToSquared(s.fire.at) < camera.position.distanceToSquared(c.stove);
+    if (atCamp) { this.fireLight.position.set(s.fire.at.x, s.fire.at.y + 0.25, s.fire.at.z); this.fireLight.distance = 13; this.fireLight.intensity = this.camp * 26 * flick; }
+    else if (this.inside()) { this.fireLight.position.set(c.stove.x - 0.27, c.stove.y + 0.08, c.stove.z + 0.22); this.fireLight.distance = 9; this.fireLight.intensity = this.stove * 5.5 * flick; }
+    // The light has no shadow, so from outside it is kept clear of the walls and only shows through the glass
+    else { this.fireLight.position.copy(c.lamp); this.fireLight.distance = 3.6; this.fireLight.intensity = 9 * flick; }
+
+    // The second light is daylight at the cabin window, or the work lamp of a running relay
+    const near = this.nearestRelay();
+    if (near) { this.auxLight.position.copy(near.work); this.auxLight.color.setHex(0xffd9a6); this.auxLight.intensity = 9 * smooth(0.25, 0.6, atm.storm) + 1; }
+    else {
+      const day = smooth(0.15, 0.6, U.skyDim.value);
+      this.auxLight.position.set(-1.9, c.floor + 1.55, 0.1).lerp(this.tmp.copy(c.lamp), 1 - day);
+      this.auxLight.color.copy(U.fogColor.value).lerp(WHITE, 0.35).lerp(LAMPLIGHT, 1 - day);
+      this.auxLight.intensity = this.inside() ? lerp(2.6 * flick, 1.7, day) : 0;
+      if (!this.inside()) { this.auxLight.position.copy(camera.position); this.auxLight.position.y -= 0.3; this.auxLight.color.copy(LAMPLIGHT); this.auxLight.intensity = this.hands.glow; }
+    }
+    const blink = this.done === 3 ? 1 : 0.55 + 0.45 * Math.sign(Math.sin(t * 2.6));
+    for (const [k, r] of [['A', s.A], ['B', s.B], ['C', s.C]] as const) r.lamp.emissiveIntensity = this.relay[k] === 2 ? 9 : 5 * blink + 0.4;
+  }
+
+  private nearestRelay(): Relay | null {
+    const p = this.w.camera.position, s = this.w.sites;
+    if (this.relay.A === 2 && p.distanceTo(s.A.work) < 32) return s.A;
+    if (this.relay.B === 2 && p.distanceTo(s.B.work) < 32) return s.B;
+    if (this.relay.C === 2 && p.distanceTo(s.C.work) < 32) return s.C;
+    return null;
+  }
+
+  private nearestWater(out: P3): void {
+    const p = this.w.camera.position;
+    let best = Infinity, at = 0;
+    for (let i = 0; i < STREAM.length; i += 3) { const d = (STREAM[i][0] - p.x) ** 2 + (STREAM[i][1] - p.z) ** 2; if (d < best) { best = d; at = i; } }
+    out.x = STREAM[at][0]; out.y = STREAM_Y[at]; out.z = STREAM[at][1];
+  }
+
+  private finish(dt: number): void {
+    const before = this.end;
+    this.end += dt;
+    SCREEN.fade.value = clamp(SCREEN.fade.value + dt * (this.mode === 'won' ? 0.22 : 0.3), 0, 0.93);
+    if (before < 0.6 && this.end >= 0.6 && this.mode === 'won') { this.w.ui.reset(); this.w.ui.caption('Valley control', 'Last Light, we have you, loud and clear. Stay by the stove. We are coming up at first light.', 6); }
+    const show = this.mode === 'won' ? 7.2 : 5; // after the last radio line
+    if (before < show && this.end >= show) {
+      const m = Math.floor(this.time / 60), sec = Math.floor(this.time % 60).toString().padStart(2, '0');
+      this.w.ui.end(this.mode as 'won' | 'lost', this.mode === 'won'
+        ? ['Three relays holding. The valley has its warning.', `Time on the mountain: ${m} min ${sec} s`]
+        : [`${this.done} of 3 relays running when the light went out.`, 'Fires, hot flasks and the station stove will bring your warmth back.']);
+      this.w.ui.show(this.mode as 'won' | 'lost');
+    }
+  }
+}
+const WHITE = new THREE.Color(1, 1, 1), LAMPLIGHT = new THREE.Color(1, 0.62, 0.28);

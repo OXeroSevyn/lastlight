@@ -1,0 +1,172 @@
+import { clamp, fbm, lerp, ridged, smooth } from './noise';
+
+/** The whole place, in metres. +x is east, +z is south, y is up. */
+export const PLAY = 122; // half-width of the walkable area
+const GRID = 200; // half-width of the precomputed 1 m grid
+const SIZE = GRID * 2 + 1;
+
+export interface Spot { x: number; z: number; r: number }
+export const CABIN: Spot = { x: 0, z: 0, r: 10 };
+export const RELAY_A: Spot = { x: 64, z: 34, r: 6 };
+export const RELAY_B: Spot = { x: -80, z: -34, r: 6.5 };
+export const RELAY_C: Spot = { x: 80, z: -80, r: 6 };
+export const SHED: Spot = { x: 22, z: 66, r: 4.5 };
+export const CAMP: Spot = { x: -84, z: 42, r: 6 };
+export const CACHE: Spot = { x: 18, z: -88, r: 4.5 };
+export const SPOTS = [CABIN, RELAY_A, RELAY_B, RELAY_C, SHED, CAMP, CACHE];
+export const BRIDGE = { x: -45, z: -9 };
+
+type P2 = [number, number];
+
+function curve(points: P2[], step = 1): P2[] {
+  const out: P2[] = [];
+  for (let i = 0; i < points.length - 1; i++) {
+    const p0 = points[Math.max(0, i - 1)], p1 = points[i], p2 = points[i + 1], p3 = points[Math.min(points.length - 1, i + 2)];
+    const n = Math.max(2, Math.ceil(Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) / step));
+    for (let k = 0; k < n; k++) {
+      const t = k / n, t2 = t * t, t3 = t2 * t;
+      const f = (a: number, b: number, c: number, d: number) =>
+        0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (3 * b - a - 3 * c + d) * t3);
+      out.push([f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1])]);
+    }
+  }
+  out.push(points[points.length - 1]);
+  return out;
+}
+
+export const TRAILS: P2[][] = [
+  curve([[0, 7], [9, 13], [24, 14], [42, 22], [56, 31], [64, 34]]),
+  curve([[9, 13], [12, 28], [23, 44], [22, 62]]),
+  curve([[0, 7], [-13, 9], [-27, 2], [-41, -7], [-49, -11], [-62, -22], [-74, -31], [-80, -34]]),
+  curve([[-53, -14.2], [-60, -5], [-63, 5], [-68, 20], [-79, 36], [-84, 42]]),
+  curve([[-13, 9], [-15, -8], [-8, -26], [6, -48], [9, -68], [18, -84]]),
+  curve([[18, -84], [34, -80], [48, -88], [62, -76], [74, -83], [80, -80]]),
+  curve([[64, 34], [74, 12], [68, -12], [79, -36], [70, -56], [80, -72]]),
+];
+export const STREAM: P2[] = curve([
+  [-86, -198], [-70, -160], [-62, -120], [-50, -88], [-57, -58], [-48, -32], [-44, -8], [-36, 16], [-45, 42],
+  [-33, 66], [-38, 94], [-24, 128], [-30, 165], [-20, 198],
+]);
+
+function base(x: number, z: number): number {
+  const r = Math.hypot(x, z);
+  const south = clamp(z, -260, 700);
+  let h = 60 - 0.105 * south;
+  h += fbm(x / 78, z / 78, 3, 3) * 6.5 * smooth(8, 40, r);
+  h += 21 * Math.exp(-((x - 86) ** 2 + (z + 88) ** 2) / (2 * 34 * 34)); // rocky ridge
+  h += 7 * Math.exp(-((x + 100) ** 2 + (z + 52) ** 2) / (2 * 30 * 30));
+  // Far mountains, lower to the south-west where the sun sets
+  const open = smooth(0.35, 1, (-x * 0.82 + z * 0.57) / Math.max(1, r));
+  const far = smooth(170, 1250, r);
+  h += far * (ridged(x / 760 + 3.1, z / 760 + 8.4, 6, 91) * 620 * (1 - 0.62 * open) - 40 * open);
+  h += smooth(130, 330, r) * fbm(x / 160, z / 160, 4, 55) * 24;
+  return h;
+}
+
+const streamD = new Float32Array(SIZE * SIZE);
+const streamY = new Float32Array(SIZE * SIZE);
+const trailD = new Float32Array(SIZE * SIZE);
+const heights = new Float32Array(SIZE * SIZE);
+
+/** Water height along the stream. It only ever falls. */
+export const STREAM_Y: number[] = [];
+{
+  let y = Infinity;
+  for (const [x, z] of STREAM) { y = Math.min(y - 0.012, base(x, z) - 0.95); STREAM_Y.push(y); }
+}
+
+{ // Distance fields, found by walking each path instead of testing every pair
+  streamD.fill(99); trailD.fill(99);
+  const stamp = (pts: P2[], reach: number, field: Float32Array, ys?: number[]) => {
+    pts.forEach(([px, pz], i) => {
+      const x0 = Math.max(0, Math.floor(px - reach + GRID)), x1 = Math.min(SIZE - 1, Math.ceil(px + reach + GRID));
+      const z0 = Math.max(0, Math.floor(pz - reach + GRID)), z1 = Math.min(SIZE - 1, Math.ceil(pz + reach + GRID));
+      for (let zi = z0; zi <= z1; zi++) for (let xi = x0; xi <= x1; xi++) {
+        const d = Math.hypot(xi - GRID - px, zi - GRID - pz), k = zi * SIZE + xi;
+        if (d < field[k]) { field[k] = d; if (ys) streamY[k] = ys[i]; }
+      }
+    });
+  };
+  stamp(STREAM, 22, streamD, STREAM_Y);
+  for (const t of TRAILS) stamp(t, 14, trailD);
+}
+
+const pads = SPOTS.map((s) => ({ ...s, y: base(s.x, s.z) }));
+for (let zi = 0; zi < SIZE; zi++) for (let xi = 0; xi < SIZE; xi++) {
+  const x = xi - GRID, z = zi - GRID, k = zi * SIZE + xi;
+  let h = base(x, z);
+  let quiet = 1;
+  for (const p of pads) {
+    const d = Math.hypot(x - p.x, z - p.z), w = 1 - smooth(p.r, p.r * 2.4, d);
+    h = lerp(h, p.y, w);
+    quiet *= 1 - w * 0.93;
+  }
+  const td = trailD[k];
+  const micro = fbm(x / 13, z / 13, 3, 7) * 0.95 + fbm(x / 3.7, z / 3.7, 2, 8) * 0.2;
+  h += micro * quiet * lerp(0.25, 1, smooth(0.8, 4, td));
+  h -= (1 - smooth(0.3, 1.7, td)) * 0.1 * quiet;
+  const sd = streamD[k], fade = 1 - smooth(175, 198, Math.max(Math.abs(x), Math.abs(z)));
+  if (sd < 22) {
+    const wob = fbm(x / 6, z / 6, 2, 21) * 0.9;
+    const bed = streamY[k] - 0.42 + smooth(0.4, 2.6, sd + wob * 0.5) * 0.62 + smooth(2, 9, sd) * 1.5;
+    const w = (1 - smooth(4.5, 15, sd + wob)) * fade;
+    h = lerp(h, Math.min(h, bed), w);
+  }
+  heights[k] = h;
+}
+
+function sample(field: Float32Array, x: number, z: number, outside: number): number {
+  const fx = x + GRID, fz = z + GRID;
+  if (fx < 0 || fz < 0 || fx >= SIZE - 1 || fz >= SIZE - 1) return outside;
+  const xi = Math.floor(fx), zi = Math.floor(fz), u = fx - xi, v = fz - zi, k = zi * SIZE + xi;
+  // Same diagonal as the terrain mesh, so objects sit exactly on the drawn surface
+  const a = field[k], b = field[k + 1], c = field[k + SIZE], d = field[k + SIZE + 1];
+  return u + v <= 1 ? a + (b - a) * u + (c - a) * v : d + (c - d) * (1 - u) + (b - d) * (1 - v);
+}
+
+export function height(x: number, z: number): number {
+  if (Math.abs(x) >= GRID || Math.abs(z) >= GRID) return base(x, z) + fbm(x / 13, z / 13, 3, 7) * 0.95;
+  return sample(heights, x, z, 0);
+}
+export const trailDistance = (x: number, z: number): number => sample(trailD, x, z, 99);
+export const streamDistance = (x: number, z: number): number => sample(streamD, x, z, 99);
+export const waterHeight = (x: number, z: number): number => sample(streamY, x, z, -999);
+
+export function normal(x: number, z: number, e = 0.6): [number, number, number] {
+  const nx = height(x - e, z) - height(x + e, z), nz = height(x, z - e) - height(x, z + e), l = Math.hypot(nx, 2 * e, nz);
+  return [nx / l, (2 * e) / l, nz / l];
+}
+export const slope = (x: number, z: number): number => 1 - normal(x, z, 1)[1];
+
+/** 0 open, 1 rock: the ridge and steep banks. */
+export function rockiness(x: number, z: number): number {
+  const ridge = Math.exp(-((x - 86) ** 2 + (z + 88) ** 2) / (2 * 30 * 30));
+  return clamp(smooth(0.32, 0.85, ridge + fbm(x / 11, z / 11, 2, 31) * 0.3) + smooth(0.16, 0.3, slope(x, z)), 0, 1);
+}
+
+/** Distance to the nearest cleared place, measured from its edge. */
+export function clearing(x: number, z: number): number {
+  let d = 99;
+  for (const s of SPOTS) d = Math.min(d, Math.hypot(x - s.x, z - s.z) - s.r);
+  return d;
+}
+
+/** How likely a tree is to stand here, 0..1. */
+export function forest(x: number, z: number): number {
+  if (clearing(x, z) < 2.5 || trailDistance(x, z) < 2.3 || streamDistance(x, z) < 4) return 0;
+  let f = smooth(-0.35, 0.35, fbm(x / 34, z / 34, 3, 61));
+  f = lerp(0.18, 1, f);
+  // Keep the view open from the porch toward the sunset
+  const a = x * 0.45 + z * 0.9, side = Math.abs(x * 0.9 - z * 0.45);
+  if (a > 0 && a < 75) f *= smooth(6, 24, side + (75 - a) * 0.05);
+  f *= 1 - 0.85 * rockiness(x, z);
+  if (Math.max(Math.abs(x), Math.abs(z)) > PLAY - 8) f = Math.max(f, 0.8);
+  return f;
+}
+
+/** The walkable terrain as a square grid for the physics engine, column by column. */
+export function physicsGrid(): { cells: number; size: number; data: Float32Array } {
+  const half = 128, n = half * 2 + 1, data = new Float32Array(n * n);
+  for (let xi = 0; xi < n; xi++) for (let zi = 0; zi < n; zi++) data[xi * n + zi] = height(xi - half, zi - half);
+  return { cells: n - 1, size: half * 2, data };
+}

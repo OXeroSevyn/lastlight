@@ -1,0 +1,161 @@
+import * as THREE from 'three/webgpu';
+import { height, rockiness, streamDistance, trailDistance, waterHeight } from '../world/layout';
+import type { Surface } from '../audio/audio';
+import type { Physics } from './physics';
+
+const STEP = 1 / 60;
+
+/** Keyboard and mouse. Falls back to dragging when the browser refuses to capture the pointer. */
+export class Input {
+  readonly down = new Set<string>();
+  readonly pressed = new Set<string>();
+  dx = 0;
+  dy = 0;
+  active = false;
+  /** The browser will not capture the mouse. */
+  onStuck: () => void = () => undefined;
+  private dragging = false;
+
+  constructor(private readonly el: HTMLElement, private readonly onRelease: () => void) {
+    addEventListener('keydown', (e) => {
+      if (!this.active) return;
+      if (['Space', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+      if (e.code === 'Escape' || e.code === 'KeyP') { this.onRelease(); return; }
+      if (!e.repeat) { this.down.add(e.code); this.pressed.add(e.code); }
+    });
+    addEventListener('keyup', (e) => this.down.delete(e.code));
+    addEventListener('blur', () => this.down.clear());
+    el.addEventListener('mousedown', () => { if (this.active) { this.dragging = true; if (!this.locked) this.lock(); } });
+    addEventListener('mouseup', () => { this.dragging = false; });
+    addEventListener('mousemove', (e) => {
+      if (!this.active || !(this.locked || this.dragging)) return;
+      // Some browsers report one huge jump right after capture
+      if (Math.abs(e.movementX) > 400 || Math.abs(e.movementY) > 400) return;
+      this.dx += e.movementX; this.dy += e.movementY;
+    });
+    document.addEventListener('pointerlockchange', () => { if (!this.locked && this.active) this.onRelease(); });
+  }
+
+  get locked(): boolean { return document.pointerLockElement === this.el; }
+
+  /** Browsers refuse for about a second after Escape, so a refusal is tried once more before asking for a click. */
+  lock(again = true): void {
+    const refused = () => {
+      if (!this.active || this.locked) return;
+      if (again) setTimeout(() => { if (this.active && !this.locked) this.lock(false); }, 1300);
+      else this.onStuck();
+    };
+    try { (this.el.requestPointerLock() as unknown as Promise<void> | undefined)?.catch?.(refused); } catch { refused(); }
+  }
+  release(): void { this.down.clear(); this.pressed.clear(); this.dragging = false; if (this.locked) document.exitPointerLock(); }
+  has(...codes: string[]): boolean { return codes.some((c) => this.down.has(c)); }
+  took(code: string): boolean { return this.pressed.delete(code); }
+}
+
+export class Player {
+  readonly feet = new THREE.Vector3();
+  readonly eye = new THREE.Vector3();
+  yaw = 0;
+  pitch = 0;
+  /** 0 rested, 1 out of breath. */
+  exertion = 0;
+  speed = 0;
+  bob = true;
+  onStep: (s: Surface, loud: number) => void = () => undefined;
+  onLand: (hard: number) => void = () => undefined;
+  private readonly prev = new THREE.Vector3();
+  private readonly now = new THREE.Vector3();
+  private vx = 0;
+  private vz = 0;
+  private vy = 0;
+  private acc = 0;
+  private stride = 0;
+  private lastFoot = 0;
+  private low = false;
+  private eyeH = 1.62;
+  private dip = 0;
+  private smoothY = 0;
+  private air = 0;
+  private bobAmount = 0;
+
+  constructor(private readonly physics: Physics, private readonly camera: THREE.PerspectiveCamera, private readonly floor: { y: number; hx: number; z0: number; z1: number }) {}
+
+  place(x: number, y: number, z: number, yaw: number): void {
+    this.physics.place(x, y, z);
+    this.now.x = x; this.now.y = y; this.now.z = z;
+    this.prev.set(x, y, z); this.feet.set(x, y, z);
+    this.vx = this.vz = this.vy = this.acc = this.stride = this.lastFoot = this.dip = this.exertion = this.air = this.bobAmount = this.speed = 0;
+    this.smoothY = y; this.yaw = yaw; this.pitch = 0; this.low = false; this.eyeH = 1.62;
+    this.apply();
+  }
+
+  surface(): Surface {
+    const { x, z } = this.feet, f = this.floor;
+    if (Math.abs(x) < f.hx && z > f.z0 && z < f.z1 && this.feet.y > f.y - 0.25) return 'wood';
+    if (this.feet.y > height(x, z) + 0.22) return 'wood'; // bridge, steps and decks
+    if (streamDistance(x, z) < 3.4 && this.feet.y < waterHeight(x, z) - 0.12) return 'water';
+    if (trailDistance(x, z) < 1.2) return 'gravel';
+    return rockiness(x, z) > 0.6 ? 'rock' : 'grass';
+  }
+
+  update(dt: number, input: Input, sensitivity: number, slow: number, burden: number, frozen: boolean): void {
+    if (!frozen) {
+      this.yaw -= input.dx * 0.0021 * sensitivity;
+      this.pitch = THREE.MathUtils.clamp(this.pitch - input.dy * 0.0021 * sensitivity, -1.5, 1.5);
+    }
+    input.dx = input.dy = 0;
+    this.low = this.physics.crouch(frozen ? this.low : input.has('KeyC'));
+    const f = frozen ? 0 : Number(input.has('KeyW', 'ArrowUp')) - Number(input.has('KeyS', 'ArrowDown'));
+    const s = frozen ? 0 : Number(input.has('KeyD', 'ArrowRight')) - Number(input.has('KeyA', 'ArrowLeft'));
+    const len = Math.hypot(f, s) || 1, running = input.has('ShiftLeft', 'ShiftRight') && f > 0 && !this.low && this.exertion < 0.98;
+    const ground = this.surface(), wade = ground === 'water' ? 0.55 : 1;
+    const top = (this.low ? 1.1 : running ? 4.1 * burden : 1.9) * slow * wade * (f < 0 ? 0.75 : 1);
+    const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
+    const wx = ((-sin * f + cos * s) / len) * top, wz = ((-cos * f - sin * s) / len) * top;
+    const jump = input.took('Space');
+    if (jump && !frozen && this.physics.grounded && !this.low) { this.vy = 3.7; this.physics.grounded = false; this.air = 0.01; }
+
+    this.acc = Math.min(this.acc + dt, STEP * 5);
+    while (this.acc >= STEP) {
+      this.acc -= STEP;
+      this.prev.set(this.now.x, this.now.y, this.now.z);
+      const k = 1 - Math.exp(-STEP / (this.physics.grounded ? 0.07 : 0.4));
+      this.vx += (wx - this.vx) * k; this.vz += (wz - this.vz) * k;
+      this.vy = this.physics.grounded && this.vy <= 0 ? -1.2 : Math.max(-30, this.vy - (this.vy > 0 ? 9.8 : 14.5) * STEP);
+      const falling = this.vy, went = this.physics.step(this.vx * STEP, this.vy * STEP, this.vz * STEP, this.now);
+      if (this.physics.grounded) {
+        if (this.air > 0.25) { this.dip = Math.min(0.16, -falling * 0.02); this.onLand(Math.min(1, -falling / 8)); }
+        this.air = 0;
+        if (this.vy < 0) this.vy = 0;
+        this.stride += went;
+      } else {
+        this.air += STEP;
+        if (this.vy > 0 && this.now.y - this.prev.y < 0.001) this.vy = 0; // hit something overhead
+      }
+      this.speed += (went / STEP - this.speed) * 0.2;
+    }
+    this.feet.lerpVectors(this.prev, this.now, this.acc / STEP);
+    this.exertion = THREE.MathUtils.clamp(this.exertion + dt * (running && this.speed > 2.5 ? 0.055 / burden : -0.11), 0, 1);
+
+    const stepLength = this.speed > 2.6 ? 1.18 : 0.74, foot = Math.floor(this.stride / stepLength);
+    if (foot !== this.lastFoot) { this.lastFoot = foot; if (this.speed > 0.4) this.onStep(ground, Math.min(1, 0.32 + this.speed * 0.16) * (this.low ? 0.4 : 1)); }
+    this.eyeH += ((this.low ? 1.0 : 1.62) - this.eyeH) * (1 - Math.exp(-dt * 11));
+    this.dip *= Math.exp(-dt * 7);
+    // Steps and bumps are eased, but a fall is not
+    this.smoothY += (this.feet.y - this.smoothY) * (this.air > 0.12 ? 1 : 1 - Math.exp(-dt * 16));
+    this.bobAmount += ((this.bob && this.physics.grounded ? Math.min(1, this.speed / 4) : 0) - this.bobAmount) * (1 - Math.exp(-dt * 8));
+    this.phase = (this.stride / stepLength) * Math.PI;
+    this.apply();
+  }
+
+  /** Walking rhythm: one half-turn per step. */
+  phase = 0;
+  get sway(): number { return this.bobAmount; }
+
+  private apply(): void {
+    const a = this.bobAmount, up = Math.sin(this.phase * 2) * 0.026 * a, side = Math.sin(this.phase) * 0.02 * a;
+    this.eye.set(this.feet.x + Math.cos(this.yaw) * side, this.smoothY + this.eyeH + up - this.dip, this.feet.z - Math.sin(this.yaw) * side);
+    this.camera.position.copy(this.eye);
+    this.camera.rotation.set(this.pitch - this.dip * 0.25, this.yaw, Math.sin(this.phase) * 0.0028 * a, 'YXZ');
+  }
+}

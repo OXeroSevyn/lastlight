@@ -1,0 +1,50 @@
+# Credits
+
+All downloaded assets come from [Poly Haven](https://polyhaven.com) and are CC0 (public domain).
+They were resized, simplified and compressed for this game. Everything else, including all sound, is generated in code.
+
+| Asset | Kind | Licence |
+|---|---|---|
+| [barrel_03](https://polyhaven.com/a/barrel_03) | model | CC0 |
+| [barrel_stove](https://polyhaven.com/a/barrel_stove) | model | CC0 |
+| [dead_tree_trunk](https://polyhaven.com/a/dead_tree_trunk) | model | CC0 |
+| [dead_tree_trunk_02](https://polyhaven.com/a/dead_tree_trunk_02) | model | CC0 |
+| [dry_branches_medium_01](https://polyhaven.com/a/dry_branches_medium_01) | model | CC0 |
+| [fern_02](https://polyhaven.com/a/fern_02) | model | CC0 |
+| [fir_tree_01](https://polyhaven.com/a/fir_tree_01) | map | CC0 |
+| [forest_ground_04](https://polyhaven.com/a/forest_ground_04) | texture | CC0 |
+| [forrest_ground_01](https://polyhaven.com/a/forrest_ground_01) | texture | CC0 |
+| [grass_medium_01](https://polyhaven.com/a/grass_medium_01) | model | CC0 |
+| [grass_medium_02](https://polyhaven.com/a/grass_medium_02) | model | CC0 |
+| [Lantern_01](https://polyhaven.com/a/Lantern_01) | model | CC0 |
+| [metal_jerrycan](https://polyhaven.com/a/metal_jerrycan) | model | CC0 |
+| [metal_toolbox](https://polyhaven.com/a/metal_toolbox) | model | CC0 |
+| [modified_thermos](https://polyhaven.com/a/modified_thermos) | model | CC0 |
+| [mossy_rock](https://polyhaven.com/a/mossy_rock) | texture | CC0 |
+| [old_bed_frame](https://polyhaven.com/a/old_bed_frame) | model | CC0 |
+| [old_military_crate](https://polyhaven.com/a/old_military_crate) | model | CC0 |
+| [old_planks_02](https://polyhaven.com/a/old_planks_02) | texture | CC0 |
+| [old_wood_floor](https://polyhaven.com/a/old_wood_floor) | texture | CC0 |
+| [painted_wooden_chair_02](https://polyhaven.com/a/painted_wooden_chair_02) | model | CC0 |
+| [portable_generator](https://polyhaven.com/a/portable_generator) | model | CC0 |
+| [power_box_01](https://polyhaven.com/a/power_box_01) | model | CC0 |
+| [river_small_rocks](https://polyhaven.com/a/river_small_rocks) | texture | CC0 |
+| [rock_face_04](https://polyhaven.com/a/rock_face_04) | texture | CC0 |
+| [rock_moss_set_01](https://polyhaven.com/a/rock_moss_set_01) | model | CC0 |
+| [rock_moss_set_02](https://polyhaven.com/a/rock_moss_set_02) | model | CC0 |
+| [rocky_terrain_02](https://polyhaven.com/a/rocky_terrain_02) | texture | CC0 |
+| [rocky_trail](https://polyhaven.com/a/rocky_trail) | texture | CC0 |
+| [rusty_metal_04](https://polyhaven.com/a/rusty_metal_04) | texture | CC0 |
+| [stone_fire_pit](https://polyhaven.com/a/stone_fire_pit) | model | CC0 |
+| [tree_stump_01](https://polyhaven.com/a/tree_stump_01) | model | CC0 |
+| [utility_box_02](https://polyhaven.com/a/utility_box_02) | model | CC0 |
+| [vintage_radio_transceiver](https://polyhaven.com/a/vintage_radio_transceiver) | model | CC0 |
+| [weathered_planks](https://polyhaven.com/a/weathered_planks) | texture | CC0 |
+| [wood_planks_grey](https://polyhaven.com/a/wood_planks_grey) | texture | CC0 |
+| [wooden_axe](https://polyhaven.com/a/wooden_axe) | model | CC0 |
+| [wooden_bookshelf_worn](https://polyhaven.com/a/wooden_bookshelf_worn) | model | CC0 |
+| [wooden_crate_02](https://polyhaven.com/a/wooden_crate_02) | model | CC0 |
+| [WoodenTable_01](https://polyhaven.com/a/WoodenTable_01) | model | CC0 |
+| [worn_corrugated_iron](https://polyhaven.com/a/worn_corrugated_iron) | texture | CC0 |
+
+Libraries: three.js (MIT), Rapier (Apache-2.0). Typefaces: B612 and B612 Mono (SIL Open Font License 1.1).
