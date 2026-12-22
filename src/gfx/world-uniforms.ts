@@ -25,4 +25,8 @@ export const U = {
   skyGrey: T.uniform(0),
   flash: T.uniform(0),
   interiorAO: T.uniform(1),
+  /** Added to every texture's mip level: the picture is rebuilt from many frames, so each may be sharper than its own pixels. */
+  mip: T.uniform(0),
+  /** Moves dither patterns every frame, so that averaging frames turns them into a true blend. */
+  dither: T.uniform(0),
 };

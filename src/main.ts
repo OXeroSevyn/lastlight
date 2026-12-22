@@ -162,7 +162,7 @@ async function boot(): Promise<void> {
     if (debug && now - shown > 250) {
       shown = now;
       const i = renderer.info.render;
-      ui.debug(`${average.toFixed(1)} ms  ${Math.round(1000 / average)} fps\n${i.drawCalls} draws  ${(i.triangles / 1e6).toFixed(2)}M triangles  scale ${renderer.getPixelRatio().toFixed(2)}\n${g.mode}  storm ${atmosphere.storm.toFixed(2)}  warmth ${(g.warmth * 100).toFixed(0)}\n${cam.position.x.toFixed(1)}, ${cam.position.z.toFixed(1)}`);
+      ui.debug(`${average.toFixed(1)} ms  ${Math.round(1000 / average)} fps\n${i.drawCalls} draws  ${(i.triangles / 1e6).toFixed(2)}M triangles  scene ${Math.round(p.scale * 100)}%\n${g.mode}  storm ${atmosphere.storm.toFixed(2)}  warmth ${(g.warmth * 100).toFixed(0)}\n${cam.position.x.toFixed(1)}, ${cam.position.z.toFixed(1)}`);
     }
   };
   renderer.setAnimationLoop(frame);

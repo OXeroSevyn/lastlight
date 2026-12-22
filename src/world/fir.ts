@@ -3,6 +3,7 @@ import { T, type N } from '../gfx/tsl';
 import { U } from '../gfx/world-uniforms';
 import { mapTexture, twig } from '../gfx/assets';
 import { applyWet } from '../gfx/materials';
+import { softNoise3 } from '../gfx/noise-texture';
 import { placed, tint, turnedNormal } from './scatter';
 import { clamp, lerp, rng } from './noise';
 
@@ -241,19 +242,23 @@ let boughs: THREE.DataTexture | null = null;
 const boughMap = (): THREE.DataTexture => (boughs ??= boughTexture());
 const occlusion = (): N => T.varying(T.attribute('occ', 'float'));
 
-/** Dithered hand-over between detail levels; TRAA blends the pattern away. */
-function crossfade(near: number | null, far: number | null): N {
+/**
+ * Dithered hand-over between detail levels. The pattern moves every frame, so the smoothing pass turns it into a blend.
+ * Shadows switch in one step, because a pattern there would let sparks of sun through.
+ */
+function crossfade(m: THREE.NodeMaterial, near: number | null, far: number | null): void {
   const d = T.varying(T.distance(T.attribute('iA', 'vec4').xz, U.eye.xz));
-  const noise = T.interleavedGradientNoise(T.screenCoordinate.xy);
-  let keep: N = T.float(1).greaterThan(0);
-  if (far !== null) keep = keep.and(T.smoothstep(far - 5, far + 5, d).lessThanEqual(noise));
-  if (near !== null) keep = keep.and(T.smoothstep(near - 5, near + 5, d).greaterThan(noise));
-  return keep;
+  const noise = T.interleavedGradientNoise(T.screenCoordinate.xy.add(U.dither));
+  let keep: N = T.float(1).greaterThan(0), solid: N = keep;
+  if (far !== null) { keep = keep.and(T.smoothstep(far - 3, far + 3, d).lessThanEqual(noise)); solid = solid.and(d.lessThanEqual(far)); }
+  if (near !== null) { keep = keep.and(T.smoothstep(near - 3, near + 3, d).greaterThan(noise)); solid = solid.and(d.greaterThan(near)); }
+  m.maskNode = keep;
+  m.maskShadowNode = solid;
 }
 
 export function leafMaterial(near: number | null, far: number | null): THREE.NodeMaterial {
   const m = new THREE.MeshSSSNodeMaterial({ side: THREE.DoubleSide });
-  const tex = T.texture(boughMap());
+  const tex = T.texture(boughMap()).bias(U.mip);
   const color = tex.rgb.mul(T.mix(T.vec3(0.62, 0.74, 0.6), T.vec3(1.0, 0.98, 0.72), tint())).mul(0.92);
   const wet = applyWet(color, T.float(0.72), 0.7);
   m.colorNode = T.vec4(wet.color, tex.a);
@@ -271,16 +276,16 @@ export function leafMaterial(near: number | null, far: number | null): THREE.Nod
   m.thicknessAttenuationNode = T.float(0.5);
   m.thicknessPowerNode = T.float(4);
   m.thicknessScaleNode = T.float(1.6);
-  m.maskNode = crossfade(near, far);
+  crossfade(m, near, far);
   return m;
 }
 
 export function woodMaterial(near: number | null, far: number | null): THREE.NodeMaterial {
   const m = new THREE.MeshStandardNodeMaterial();
-  const st = T.uv(), arm = T.texture(mapTexture('bark', 'arm'), st);
+  const st = T.uv(), arm = T.texture(mapTexture('bark', 'arm'), st).bias(U.mip);
   const low = T.varying(T.smoothstep(0.5, 6, T.positionGeometry.y).oneMinus());
-  const moss = T.smoothstep(0.1, 0.55, T.mx_noise_float(T.positionWorld.mul(1.7)).add(turnedNormal().z.mul(-0.35))).mul(low);
-  const bark = T.texture(mapTexture('bark', 'diff'), st).rgb.mul(0.8);
+  const moss = T.smoothstep(0.1, 0.55, softNoise3(T.positionWorld.mul(1.7)).add(turnedNormal().z.mul(-0.35))).mul(low);
+  const bark = T.texture(mapTexture('bark', 'diff'), st).bias(U.mip).rgb.mul(0.8);
   const wet = applyWet(T.mix(bark, T.vec3(0.05, 0.065, 0.022), moss.mul(0.6)), arm.g, 0.9);
   m.colorNode = wet.color;
   m.roughnessNode = wet.rough;
@@ -288,9 +293,9 @@ export function woodMaterial(near: number | null, far: number | null): THREE.Nod
   m.aoNode = arm.r.mul(occlusion());
   m.positionNode = placed('tree');
   const n = turnedNormal(), side = T.normalize(T.vec3(n.z.negate(), 0, n.x));
-  const t = T.texture(mapTexture('bark', 'nor'), st).xyz.mul(2).sub(1);
-  m.normalNode = T.transformNormalToView(T.normalize(n.add(side.mul(t.x)).sub(T.vec3(0, 1, 0).mul(t.y)))).normalize();
-  m.maskNode = crossfade(near, far);
+  const t = T.texture(mapTexture('bark', 'nor'), st).bias(U.mip).xyz.mul(2).sub(1);
+  m.normalNode = T.transformNormalToView(T.normalize(n.add(side.mul(t.x.mul(1.8))).sub(T.vec3(0, 1, 0).mul(t.y.mul(1.8))))).normalize();
+  crossfade(m, near, far);
   return m;
 }
 
@@ -352,7 +357,7 @@ export function billboardMaterial(tex: THREE.Texture, near: number): THREE.NodeM
     return w;
   })();
   const u = T.uv(), st = T.vec2(u.x.add(T.varying(b.x)).div(SPECIES.length), u.y.oneMinus());
-  const c = T.texture(tex, st);
+  const c = T.texture(tex, st).bias(U.mip);
   // Undo the encoding, and the darkening that empty neighbours cause in small mip levels
   const enc = c.rgb.div(T.max(c.a, 0.35));
   const albedo = enc.mul(enc).mul(0.5).mul(T.mix(T.vec3(0.74, 0.86, 0.8), T.vec3(1.18, 1.1, 0.86), tint()));
@@ -362,6 +367,6 @@ export function billboardMaterial(tex: THREE.Texture, near: number): THREE.NodeM
   m.metalness = 0;
   const x = u.x.sub(0.5).mul(2.4);
   m.normalNode = T.transformNormalToView(T.normalize(T.varying(right).mul(x).add(T.varying(toCam).mul(0.6)).add(T.vec3(0, 0.55, 0))));
-  m.maskNode = crossfade(near, null);
+  crossfade(m, near, null);
   return m;
 }

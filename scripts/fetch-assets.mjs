@@ -7,6 +7,7 @@ import sharp from 'sharp';
 import { NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import { dedup, prune, weld, simplify, meshopt, textureCompress, flatten, join } from '@gltf-transform/functions';
+import { barkTile, cutPlants, PLANTS } from './cutout.mjs';
 import { MeshoptEncoder, MeshoptDecoder, MeshoptSimplifier } from 'meshoptimizer';
 
 const UA = { 'User-Agent': 'last-light-station-game' };
@@ -34,7 +35,7 @@ const MODELS = [
   ['rock_moss_set_01', 0.16, 768], ['rock_moss_set_02', 0.16, 768],
   ['tree_stump_01', 0.05, 512, 0.1], ['dead_tree_trunk', 0.02, 512, 0.1], ['dead_tree_trunk_02', 0.018, 512, 0.1],
   ['fern_02', 1, 1024], ['dry_branches_medium_01', 0.25, 512],
-  ['grass_medium_01', 1, 768], ['grass_medium_02', 1, 768],
+  ['grass_medium_02', 1, 768],
 ];
 
 // Single maps used to build the conifers
@@ -86,7 +87,7 @@ async function map([id, key, ext, res]) {
   const src = await download(files[key][res][ext], path.join(CACHE, 'tex', `${id}_${key}.${ext}`));
   const out = path.join(OUT, 'textures', `${id}_${key}.webp`);
   await mkdir(path.dirname(out), { recursive: true });
-  await sharp(src).webp({ quality: 76 }).toFile(out);
+  await sharp(key.startsWith('trunk') ? await barkTile(src, key.endsWith('diff')) : src).webp({ quality: key.endsWith('nor_gl') ? 88 : 80 }).toFile(out);
   await size(out);
 }
 
@@ -103,6 +104,7 @@ async function model([id, keep, px, error = 0.02]) {
   const doc = await io.read(main);
   const steps = [dedup(), weld()];
   if (keep < 1) steps.push(simplify({ simplifier: MeshoptSimplifier, ratio: keep, error }));
+  if (PLANTS.includes(id)) steps.push(cutPlants(id));
   steps.push(prune(), textureCompress({ encoder: sharp, targetFormat: 'webp', resize: [px, px], quality: 74 }),
     meshopt({ encoder: MeshoptEncoder, level: 'medium' }));
   await doc.transform(...steps);

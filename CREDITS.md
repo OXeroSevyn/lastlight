@@ -14,7 +14,6 @@ They were resized, simplified and compressed for this game. Everything else, inc
 | [fir_tree_01](https://polyhaven.com/a/fir_tree_01) | map | CC0 |
 | [forest_ground_04](https://polyhaven.com/a/forest_ground_04) | texture | CC0 |
 | [forrest_ground_01](https://polyhaven.com/a/forrest_ground_01) | texture | CC0 |
-| [grass_medium_01](https://polyhaven.com/a/grass_medium_01) | model | CC0 |
 | [grass_medium_02](https://polyhaven.com/a/grass_medium_02) | model | CC0 |
 | [Lantern_01](https://polyhaven.com/a/Lantern_01) | model | CC0 |
 | [metal_jerrycan](https://polyhaven.com/a/metal_jerrycan) | model | CC0 |

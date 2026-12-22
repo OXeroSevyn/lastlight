@@ -102,7 +102,7 @@ const STAND_INS: Record<string, [Shape, number, number, number, TextureId]> = {
   tree_stump_01: ['cyl', 0.8, 0.45, 0.8, 'bark'],
   dead_tree_trunk: ['log', 3, 0.28, 0.28, 'bark'], dead_tree_trunk_02: ['log', 4, 0.5, 0.5, 'bark'],
   fern_02: ['fern', 0.9, 0.4, 0.9, 'rocky_terrain_02'], dry_branches_medium_01: ['log', 1.1, 0.06, 0.06, 'bark'],
-  grass_medium_01: ['grass', 0.2, 0.28, 0.2, 'rocky_terrain_02'], grass_medium_02: ['grass', 0.25, 0.3, 0.25, 'forrest_ground_01'],
+  grass_medium_02: ['grass', 0.25, 0.3, 0.25, 'forrest_ground_01'],
 };
 export const MODEL_IDS = Object.keys(STAND_INS);
 

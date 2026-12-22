@@ -134,7 +134,7 @@ export class Vegetation {
       if (bump) {
         const map = std.userData.normalMap as THREE.Texture | undefined;
         if (map) {
-          const t = T.texture(map, T.uv()).xyz.mul(2).sub(1);
+          const t = T.texture(map, T.uv()).bias(U.mip).xyz.mul(2).sub(1);
           const side = T.normalize(T.vec3(n.z, 0, n.x.negate()).add(T.vec3(0.001, 0, 0)));
           const other = T.cross(n, side);
           m.normalNode = T.transformNormalToView(T.normalize(n.add(side.mul(t.x).mul(0.8)).add(other.mul(t.y).mul(0.8)))).normalize();
@@ -198,7 +198,7 @@ export class Vegetation {
     };
 
     // Scanned tufts close to the player
-    const scans = [...parts('grass_medium_01', /tall_[abc]|^grass_medium_01$/), ...parts('grass_medium_02', /_a|^grass_medium_02$/)];
+    const scans = parts('grass_medium_02', /_[abc]$|^grass_medium_02$/);
     const lists: number[][] = scans.map(() => []);
     const far: number[] = [], fernList: number[][] = [], twigs: number[][] = [];
     const n = 760000;
@@ -208,15 +208,15 @@ export class Vegetation {
       const damp = smooth(14, 4, streamDistance(x, z)), dry = clamp(0.5 + fbm(x / 21, z / 21, 2, 90) * 1.3 - damp * 0.5, 0, 1);
       if (i % 5 < 3) {
         const pick = r() < 0.18 + dry * 0.3 ? 3 : Math.floor(r() * 3);
-        this.push(lists[Math.min(pick, lists.length - 1)], x, z, lerp(0.8, 1.75, r()) * lerp(0.7, 1.1, g), { tint: dry, sink: 0.015, lean: (r() - 0.5) * 0.35 });
+        this.push(lists[pick % lists.length], x, z, lerp(0.8, 1.75, r()) * lerp(0.7, 1.1, g), { tint: dry, sink: 0.015, lean: (r() - 0.5) * 0.35 });
       }
       if (i % 5 > 1) this.push(far, x, z, lerp(0.75, 1.6, r()) * lerp(0.6, 1.1, g), { tint: dry, sink: 0.02, lean: (r() - 0.5) * 0.3 });
     }
     const mats = new Map<THREE.Material, THREE.NodeMaterial>();
     scans.forEach((s, i) => {
       if (!lists[i].length) return;
-      if (!mats.has(s.material)) mats.set(s.material, this.scattered(s.material, 'grass', { fade: [12, 17], soft: true, tone: [[0.72, 0.8, 0.55], [1.25, 1.05, 0.62]] }));
-      this.add(new Float32Array(lists[i]), s.geometry, mats.get(s.material)!, 1100, { to: s.geometry.index!.count > 1500 ? 9 : 17, keep: s.geometry.index!.count > 1500 ? 0.6 : 0.8, detail: true });
+      if (!mats.has(s.material)) mats.set(s.material, this.scattered(s.material, 'grass', { fade: [6, 8.5], soft: true, tone: [[0.72, 0.8, 0.55], [1.25, 1.05, 0.62]] }));
+      this.add(new Float32Array(lists[i]), s.geometry, mats.get(s.material)!, 1100, { to: 11, keep: 0.6, detail: true }); // drawn a little past the fade, because the list is only refilled every 2.5 m
     });
     const tufts = new PointField(new Float32Array(far));
     this.add(tufts, tuftGeometry(34, 0.36, 1), tuftMaterial([16, 21], null), 7000, { to: 21, detail: true });
@@ -318,7 +318,10 @@ function tuftMaterial(fade: [number, number], after: [number, number] | null): T
   m.positionNode = placed('grass', fade);
   m.normalNode = T.transformNormalToView(T.normalize(T.mix(turnedNormal(), T.vec3(0, 1, 0), 0.6))).normalize();
   m.aoNode = t.mul(0.6).add(0.4).mul(canopyShade().mul(0.45).oneMinus());
-  if (after) m.maskNode = T.smoothstep(after[0], after[1], d).greaterThan(T.interleavedGradientNoise(T.screenCoordinate.xy));
+  if (after) {
+    m.maskNode = T.smoothstep(after[0], after[1], d).greaterThan(T.interleavedGradientNoise(T.screenCoordinate.xy.add(U.dither)));
+    m.maskShadowNode = d.greaterThan((after[0] + after[1]) / 2);
+  }
   return m;
 }
 

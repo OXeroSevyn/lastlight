@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu';
 import { T, type N } from './tsl';
 import { U } from './world-uniforms';
 import { mapTexture, type TextureId } from './assets';
+import { softNoise3 } from './noise-texture';
 
 /** Rain darkens a surface and makes it glossy, but only where sky can reach it. */
 export function wetness(): N {
@@ -33,16 +34,16 @@ export function surface(id: TextureId, o: { scale?: number; tint?: number; metal
   if (hit) return hit;
   const m = new THREE.MeshStandardNodeMaterial();
   const st = T.uv().div(o.scale ?? 1.5);
-  const arm = T.texture(mapTexture(id, 'arm'), st);
+  const arm = T.texture(mapTexture(id, 'arm'), st).bias(U.mip);
   // Slow variation across the world breaks up repetition
-  const macro = T.mx_noise_float(T.positionWorld.mul(0.7)).mul(0.16).add(1);
-  const color = T.texture(mapTexture(id, 'diff'), st).rgb.mul(T.color(o.tint ?? 0xffffff)).mul(macro);
+  const macro = softNoise3(T.positionWorld.mul(0.7)).mul(0.16).add(1);
+  const color = T.texture(mapTexture(id, 'diff'), st).bias(U.mip).rgb.mul(T.color(o.tint ?? 0xffffff)).mul(macro);
   const wet = applyWet(color, arm.g.mul(o.rough ?? 1), 0.9);
   m.colorNode = wet.color;
   m.roughnessNode = wet.rough.clamp(0.06, 1);
   m.metalnessNode = arm.b.mul(o.metal ?? 1);
   m.aoNode = arm.r;
-  m.normalNode = T.normalMap(T.texture(mapTexture(id, 'nor'), st), T.vec2(1, -1)); // image rows run downward
+  m.normalNode = T.normalMap(T.texture(mapTexture(id, 'nor'), st).bias(U.mip), T.vec2(1, -1)); // image rows run downward
   m.side = o.side ?? THREE.FrontSide;
   cache.set(key, m);
   return m;
@@ -53,16 +54,16 @@ export function toNodeMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStand
   const m = new THREE.MeshStandardNodeMaterial();
   m.name = src.name;
   const cut = src.transparent || src.alphaTest > 0;
-  for (const t of [src.map, src.normalMap, src.roughnessMap]) if (t) t.anisotropy = 4;
-  const base = src.map ? T.texture(src.map) : T.vec4(1);
+  for (const t of [src.map, src.normalMap, src.roughnessMap]) if (t) t.anisotropy = 8;
+  const base = src.map ? T.texture(src.map).bias(U.mip) : T.vec4(1);
   const color = base.rgb.mul(T.color(src.color));
-  const arm = src.roughnessMap ? T.texture(src.roughnessMap) : null;
+  const arm = src.roughnessMap ? T.texture(src.roughnessMap).bias(U.mip) : null;
   const wet = applyWet(color, arm ? arm.g.mul(src.roughness) : T.float(src.roughness), 0.85);
   m.colorNode = cut ? T.vec4(wet.color, base.a) : wet.color;
   m.roughnessNode = wet.rough.clamp(0.06, 1);
   m.metalnessNode = arm ? arm.b.mul(src.metalness) : T.float(src.metalness);
   if (arm && src.aoMap) m.aoNode = arm.r;
-  if (src.normalMap) m.normalNode = T.normalMap(T.texture(src.normalMap), T.vec2(src.normalScale.x, src.normalScale.y));
+  if (src.normalMap) m.normalNode = T.normalMap(T.texture(src.normalMap).bias(U.mip), T.vec2(src.normalScale.x, src.normalScale.y));
   m.side = src.side;
   if (cut) m.alphaTest = 0.4;
   m.userData.map = src.map;
@@ -76,7 +77,7 @@ export function plain(color: number, rough = 0.6, metal = 0, emissive = 0, stren
   const hit = cache.get(key);
   if (hit) return hit;
   const m = new THREE.MeshStandardNodeMaterial();
-  const n = T.mx_noise_float(T.positionWorld.mul(9)).mul(0.12);
+  const n = softNoise3(T.positionWorld.mul(9)).mul(0.12);
   const wet = applyWet(T.color(color).mul(n.add(1)), T.float(rough).add(n), 0.7);
   m.colorNode = wet.color; m.roughnessNode = wet.rough.clamp(0.06, 1); m.metalness = metal;
   if (strength) m.emissiveNode = T.color(emissive).mul(strength);

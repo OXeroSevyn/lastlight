@@ -58,23 +58,24 @@ You only need it to change them. Every asset has a generated stand-in, so a miss
 One number, `storm` (0 to 1), drives the sky, light, fog, wind, rain, wetness and sound. `LOOKS` in
 `src/gfx/atmosphere.ts` holds its five stages.
 
-The picture goes through a depth and motion pass, ambient occlusion, the lit scene, temporal anti-aliasing, then
-bloom and colour grading. Rain and breath are drawn last, so the anti-aliasing does not smear them.
+The picture goes through a depth and motion pass, ambient occlusion, the lit scene, temporal upscaling (TAAU), then
+bloom, sharpening and colour grading. The lit scene reuses the depth of the first pass, so hidden surfaces are never lit.
+The finished picture is always full size; only the 3D scene is drawn smaller when needed. Rain and breath are drawn last,
+so the upscaling does not smear them.
 
 ## Performance
 
-Measured on 22 December 2026 in the Claude desktop app's built-in browser, at 1920 x 1080 on an RTX 3050 Laptop GPU
-with an i5-12450H:
+Graphics card time per frame, measured on 22 December 2026 in the Claude desktop app's built-in browser, in one view of the
+cabin at 1906 x 878 on an RTX 3050 Laptop GPU:
 
-| Quality | Time per frame at full resolution |
-|---|---|
-| High | 16 to 23 ms, depending on the view |
-| Medium | 16 to 21 ms |
-| Low | 12 to 15 ms |
+| Quality | 3D scene size | Time per frame |
+|---|---|---|
+| High | 100 % | 13 to 27 ms |
+| Medium | 80 % | 13 to 14 ms |
+| Low | 62 % | 12 to 17 ms |
 
-60 frames a second needs 16.7 ms, so High and Medium do not hold it at full resolution on that card. The game lowers its
-resolution by itself when frames are slow (down to 55 %) and raises it again later. At 70 % resolution High took
-12 to 17 ms. A typical view takes about 280 draw calls and 2.8 million triangles, counting shadows and the depth pass.
+The ranges are wide because that card slows itself down when it is hot. 60 frames a second needs 16.7 ms. When frames are
+slow the game draws the 3D scene smaller by itself, down to half of the sizes above, and raises it again later.
 
 Three things cost the most: trees and grass, the blended ground, and sun shadows. To make it faster, start with
 `PRESETS` in `src/gfx/pipeline.ts`.

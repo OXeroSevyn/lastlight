@@ -8,6 +8,23 @@ import { clamp, lerp, smooth } from '../world/noise';
 
 (SunLight as unknown as { registerNode(n: unknown): void }).registerNode(SunLightNode);
 
+/**
+ * Soft shadow edges, as three.js does them, except that the scattered samples turn a little every frame.
+ * With a fixed pattern the same few pixels always miss the shadow and show as bright dots.
+ */
+const softShadow = T.Fn(({ depthTexture, shadowCoord, shadow, depthLayer }: N) => {
+  const reach = T.reference('radius', 'float', shadow).div(T.reference('mapSize', 'vec2', shadow));
+  const turn = T.interleavedGradientNoise(T.screenCoordinate.xy.add(U.dither)).mul(Math.PI * 2);
+  let sum: N = T.float(0);
+  for (let i = 0; i < 5; i++) {
+    let depth = T.texture(depthTexture, shadowCoord.xy.add(T.vogelDiskSample(i, 5, turn).mul(reach)));
+    if (depthTexture.isArrayTexture) depth = depth.depth(depthLayer);
+    sum = sum.add(depth.compare(shadowCoord.z));
+  }
+  // One sample in five finding a gap between needles is a speck, not a patch of sun
+  return sum.div(5).sub(0.2).div(0.8).max(0);
+});
+
 /** Fog colour for a view direction: cool away from the sun, warm around it. */
 const haze = (dir: N): N => {
   const s = dir.dot(U.sunDir).max(0);
@@ -60,6 +77,7 @@ export class Atmosphere {
     this.sun.shadow.camera.far = 130;
     this.sun.shadow.normalBias = 0.06;
     this.sun.shadow.radius = 1.6;
+    (this.sun.shadow as unknown as { filterNode: N }).filterNode = softShadow;
     scene.add(this.sun);
 
     scene.fogNode = T.Fn(() => {

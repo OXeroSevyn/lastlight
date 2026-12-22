@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu';
 import { T, type N } from '../gfx/tsl';
 import { U } from '../gfx/world-uniforms';
 import { groundArrays } from '../gfx/assets';
+import { rockRelief, softNoise } from '../gfx/noise-texture';
 import { clamp, fbm, smooth } from './noise';
 import { height, rockiness, SPOTS, streamDistance, trailDistance } from './layout';
 
@@ -112,67 +113,107 @@ function terrainMaterial(): THREE.MeshStandardNodeMaterial {
   const m = new THREE.MeshStandardNodeMaterial();
 
   const ground = T.Fn(() => {
-    const p = T.positionWorld.xz.toVar();
+    const p = T.positionWorld.xz.toVar(), y = T.positionWorld.y.toVar();
     const dist = T.positionView.length().toVar();
     const mask = T.texture(maskTexture, p.div(MASK_HALF * 2).add(0.5)).toVar();
     const inside = T.smoothstep(MASK_HALF - 8, MASK_HALF, T.max(p.x.abs(), p.y.abs())).oneMinus().toVar();
-    const up = T.normalWorldGeometry.y.toVar();
-    const n1 = T.mx_noise_float(p.mul(0.09)).toVar();
-    const n2 = T.mx_noise_float(p.mul(0.37).add(19)).toVar();
-    const trail = mask.r.mul(inside).toVar(), bed = mask.g.mul(inside).toVar();
-    const rock = T.max(mask.a.mul(inside), T.smoothstep(0.72, 0.86, up.add(n2.mul(0.05))).oneMinus()).toVar();
-    const shadeK = mask.b.mul(inside).toVar();
-
-    // Weights: grassy soil, needle litter, moss, trail, stream bed, rock
-    const soil = T.max(trail, T.max(bed, rock)).oneMinus().toVar();
-    const w: N[] = [
-      T.smoothstep(-0.25, 0.35, n1.add(n2.mul(0.5))).mul(shadeK.mul(0.7).oneMinus()).add(0.12).mul(soil),
-      T.smoothstep(-0.35, 0.25, n1).oneMinus().add(shadeK.mul(0.9)).add(0.1).mul(soil),
-      T.smoothstep(0.05, 0.6, n2.sub(n1.mul(0.4))).mul(0.8).add(shadeK.mul(0.18)).mul(soil),
-      trail.mul(bed.oneMinus()).mul(1.5),
-      bed.mul(1.6),
-      rock.mul(T.max(trail, bed).mul(0.8).oneMinus()).mul(1.4),
-    ];
-    const cs: N[] = [], ds: N[] = [], hs: N[] = [];
-    for (let i = 0; i < 6; i++) {
-      const flat = p.div(SCALE[i]);
-      // Rock on steep ground is projected from the side so it does not stretch
-      const st = i === 5 ? T.mix(flat, T.vec2(p.x.add(p.y).mul(0.7), T.positionWorld.y).div(SCALE[i]), T.smoothstep(0.7, 0.82, up).oneMinus()) : flat;
-      cs.push(T.texture(color, st).depth(T.int(i)).toVar());
-      ds.push(T.texture(detail, st).depth(T.int(i)).toVar());
-      hs.push(w[i].add(ds[i].a.mul(0.45)).mul(T.step(0.03, w[i])).toVar());
-    }
-    // Height blending: stones stay on top while soil fills the gaps
-    let top: N = hs[0];
-    for (let i = 1; i < 6; i++) top = T.max(top, hs[i]);
-    const edge = top.sub(0.16).toVar();
-    let sum: N = T.float(0.0001), c: N = T.vec4(0), d: N = T.vec4(0);
-    for (let i = 0; i < 6; i++) {
-      const b = hs[i].sub(edge).max(0).toVar();
-      sum = sum.add(b); c = c.add(cs[i].mul(b)); d = d.add(ds[i].mul(b));
-    }
-    c = c.div(sum).toVar(); d = d.div(sum).toVar();
-
-    // Slow colour drift nearby; forest and bare rock tones on far slopes
-    const macro = T.mx_noise_float(p.mul(0.021)).mul(0.2).add(T.mx_noise_float(p.mul(0.16)).mul(0.13)).add(1);
+    const face = T.normalize(T.normalWorldGeometry).toVar(), up = face.y;
     const farK = T.smoothstep(150, 420, dist).toVar();
-    const farNoise = T.mx_noise_float(p.mul(0.045)).mul(0.5).add(0.5).toVar();
-    const farForest = T.mix(T.vec3(0.012, 0.021, 0.012), T.vec3(0.03, 0.045, 0.02), farNoise);
-    const farRock = T.mix(T.vec3(0.07, 0.07, 0.075), T.vec3(0.15, 0.145, 0.14), farNoise);
-    const bare = T.max(T.smoothstep(230, 350, T.positionWorld.y.add(farNoise.mul(60))), T.smoothstep(0.66, 0.8, up).oneMinus());
-    // Scanned soil is redder than this place should be
-    const cool = T.mix(T.vec3(0.78, 0.86, 0.74), T.vec3(0.9, 0.9, 0.88), T.max(trail, T.max(bed, rock)));
-    const albedo = T.mix(c.rgb.mul(macro).mul(cool), T.mix(farForest, farRock, bare), farK).toVar();
+    // Everything that needs the size of a pixel is worked out before the branches below
+    const n1 = softNoise(p.mul(0.09)).toVar(), n2 = softNoise(p.mul(0.37).add(19)).toVar(), n3 = softNoise(p.mul(2.3).add(5)).toVar();
+    const macro = softNoise(p.mul(0.021)).mul(0.2).add(softNoise(p.mul(0.16)).mul(0.13)).add(1).toVar();
+    const hollow = softNoise(p.mul(0.55).add(7)).toVar();
+    const sharper = T.exp2(U.mip), dx = p.dFdx().mul(sharper).toVar(), dy = p.dFdy().mul(sharper).toVar();
+    // Rock on steep ground is projected from the side so it does not stretch
+    const cliff = T.mix(p, T.vec2(p.x.add(p.y).mul(0.7), y), T.smoothstep(0.7, 0.82, up).oneMinus()).toVar();
+    const cx = cliff.dFdx().mul(sharper).toVar(), cy = cliff.dFdy().mul(sharper).toVar();
 
-    // Rain: soaked soil, then puddles in level hollows of the trail
-    const pud = T.smoothstep(0.1, 0.42, T.mx_noise_float(p.mul(0.55).add(7)).add(trail.mul(0.25)).sub(d.a.mul(0.25)))
-      .mul(T.smoothstep(0.985, 0.997, up)).mul(T.smoothstep(0.55, 1, U.wet)).mul(T.max(trail, 0.25)).mul(bed.oneMinus()).toVar();
-    const damp = T.max(U.wet.mul(0.9), bed.mul(0.85)).toVar();
-    const rough = T.mix(T.mix(c.a, c.a.mul(0.55), damp), 0.03, pud);
+    const albedo = T.vec3(0).toVar(), tilt = T.vec2(0).toVar(), rough = T.float(0.95).toVar(), hole = T.float(1).toVar(), pud = T.float(0).toVar(), damp = U.wet.mul(0.9).toVar();
+
+    T.If(farK.lessThan(1), () => {
+      // Paths and banks are ragged at the scale of a hand, not a clean painted line
+      const frayed = (m: N): N => T.smoothstep(0.22, 0.78, m.add(n2.mul(0.2)).add(n3.mul(0.24)).mul(T.smoothstep(0.02, 0.2, m)));
+      const trail = frayed(mask.r).mul(inside).toVar(), bed = mask.g.mul(inside).toVar();
+      const rock = T.max(mask.a.mul(inside), T.smoothstep(0.72, 0.86, up.add(n2.mul(0.05))).oneMinus()).toVar();
+      const shadeK = mask.b.mul(inside).toVar();
+      // Weights: grassy soil, needle litter, moss, trail, stream bed, rock
+      const soil = T.max(trail, T.max(bed, rock)).oneMinus().toVar();
+      const w: N[] = [
+        T.smoothstep(-0.25, 0.35, n1.add(n2.mul(0.5)).add(n3.mul(0.2))).mul(shadeK.mul(0.7).oneMinus()).add(0.12).mul(soil),
+        T.smoothstep(-0.35, 0.25, n1.add(n3.mul(0.2))).oneMinus().add(shadeK.mul(0.9)).add(0.1).mul(soil),
+        T.smoothstep(0.05, 0.6, n2.sub(n1.mul(0.4)).add(n3.mul(0.3))).mul(0.8).add(shadeK.mul(0.18)).mul(soil),
+        trail.mul(bed.oneMinus()).mul(1.5),
+        bed.mul(1.6),
+        rock.mul(T.max(trail, bed).mul(0.8).oneMinus()).mul(1.4),
+      ];
+      const cs: N[] = [], ds: N[] = [], hs: N[] = [];
+      for (let i = 0; i < 6; i++) {
+        const weight = w[i].toVar(), ci = T.vec4(0).toVar(), di = T.vec4(0).toVar(), hi = T.float(0).toVar();
+        const at = (i === 5 ? cliff : p).div(SCALE[i]), gx = (i === 5 ? cx : dx).div(SCALE[i]), gy = (i === 5 ? cy : dy).div(SCALE[i]);
+        // Most places show two or three of the six, so the others are never read
+        T.If(weight.greaterThan(0.03), () => {
+          ci.assign(T.texture(color, at).depth(T.int(i)).grad(gx, gy));
+          di.assign(T.texture(detail, at).depth(T.int(i)).grad(gx, gy));
+          hi.assign(weight.add(di.a.mul(0.45)));
+        });
+        cs.push(ci); ds.push(di); hs.push(hi);
+      }
+      // Height blending: stones stay on top while soil fills the gaps
+      let top: N = hs[0];
+      for (let i = 1; i < 6; i++) top = T.max(top, hs[i]);
+      const edge = top.sub(0.24).toVar();
+      const sum = T.float(0.0001).toVar(), c = T.vec4(0).toVar(), d = T.vec4(0).toVar();
+      for (let i = 0; i < 6; i++) {
+        const b = hs[i].sub(edge).max(0).toVar();
+        sum.addAssign(b); c.addAssign(cs[i].mul(b)); d.addAssign(ds[i].mul(b));
+      }
+      c.divAssign(sum); d.divAssign(sum);
+      // Scanned soil is redder than this place should be
+      const cool = T.mix(T.vec3(0.78, 0.86, 0.74), T.vec3(0.9, 0.9, 0.88), T.max(trail, T.max(bed, rock)));
+      albedo.assign(c.rgb.mul(macro).mul(cool));
+      tilt.assign(d.xy.mul(2).sub(1));
+      hole.assign(d.z.mul(shadeK.mul(0.25).oneMinus()));
+      // Rain: soaked soil, then puddles in level hollows of the trail
+      pud.assign(T.smoothstep(0.1, 0.42, hollow.add(trail.mul(0.25)).sub(d.a.mul(0.25)))
+        .mul(T.smoothstep(0.985, 0.997, up)).mul(T.smoothstep(0.55, 1, U.wet)).mul(T.max(trail, 0.25)).mul(bed.oneMinus()));
+      damp.assign(T.max(damp, bed.mul(0.85)));
+      rough.assign(T.mix(c.a, c.a.mul(0.55), damp));
+    });
+
+    // Mountainsides: ribs, gullies, scree and old snow, all far too large and far away for the ground pictures
+    const broad = rockRelief(p.div(1150)).toVar(), close = rockRelief(T.vec2(p.x.mul(0.8).sub(p.y.mul(0.6)), p.x.mul(0.6).add(p.y.mul(0.8))).div(310)).toVar();
+    // Water and rockfall cut downhill, so on steep faces the pattern is stretched from top to bottom
+    const alongX = rockRelief(T.vec2(p.x.div(420), y.div(1500))).toVar(), alongZ = rockRelief(T.vec2(p.y.div(420), y.div(1500))).toVar();
+    T.If(farK.greaterThan(0), () => {
+      const sx = face.z.mul(face.z), sz = face.x.mul(face.x), side = sx.add(sz).max(1e-4), steep = T.smoothstep(0.93, 0.72, up).toVar();
+      const gully = alongX.mul(sx).add(alongZ.mul(sz)).div(side).toVar();
+      // The close pattern is laid at an angle, so its slopes are turned back to match the world
+      const cs = close.xy.sub(0.5), turned = T.vec2(cs.x.mul(0.8).add(cs.y.mul(0.6)), cs.y.mul(0.8).sub(cs.x.mul(0.6)));
+      const lean = broad.xy.sub(0.5).mul(2.2).add(turned.mul(1.5)).toVar();
+      lean.addAssign(T.vec2(alongX.x.sub(0.5).mul(sx), alongZ.x.sub(0.5).mul(sz)).div(side).mul(steep).mul(2.6));
+      const crease = broad.a.mul(close.a).mul(T.mix(T.float(0.8), gully.a, steep)).mul(1.7).clamp(0.25, 1.15).toVar();
+      const high = y.add(broad.z.sub(0.5).mul(90)).add(close.z.sub(0.5).mul(50)).toVar();
+      const layers = softNoise(T.vec2(y.mul(0.055).add(broad.z.mul(3)), p.x.add(p.y).mul(0.002)));
+      const stone = T.mix(T.vec3(0.075, 0.074, 0.078), T.vec3(0.2, 0.19, 0.175), T.mix(close.z, gully.z, steep.mul(0.6)).mul(0.8).add(layers.mul(0.16)).add(0.1).clamp(0, 1));
+      const scree = T.mix(stone, T.vec3(0.17, 0.162, 0.15), T.smoothstep(0.72, 0.88, up).mul(0.6));
+      const wood = T.mix(T.vec3(0.012, 0.021, 0.012), T.vec3(0.034, 0.046, 0.021), close.z.mul(0.7).add(broad.z.mul(0.3)));
+      const meadow = T.mix(T.vec3(0.05, 0.056, 0.026), T.vec3(0.085, 0.08, 0.04), broad.z);
+      const bare = T.max(T.smoothstep(215, 285, high), T.smoothstep(0.7, 0.82, up).oneMinus()).toVar();
+      const green = T.mix(wood, meadow, T.smoothstep(150, 235, high));
+      const far = T.mix(green, scree, bare).mul(crease).toVar();
+      // Snow lies on ledges near the tops and lasts longest down in the gullies
+      const snow = T.smoothstep(0, 1, high.sub(300).div(110).add(up.sub(0.78).mul(3.2)).add(gully.z.oneMinus().sub(0.55).mul(1.3))).mul(T.smoothstep(0.5, 0.68, up.add(lean.length().mul(-0.06)))).toVar();
+      far.assign(T.mix(far, T.vec3(0.62, 0.66, 0.72).mul(crease.mul(0.35).add(0.65)), snow));
+      albedo.assign(T.mix(albedo, far, farK));
+      tilt.assign(T.mix(tilt, T.vec2(lean.x, lean.y.negate()).mul(snow.mul(0.45).oneMinus()), farK));
+      hole.assign(T.mix(hole, T.float(1), farK));
+      rough.assign(T.mix(rough, T.float(0.95), farK));
+    });
+
     return T.mat3(
       albedo.mul(damp.mul(0.45).oneMinus()).mul(pud.mul(0.55).oneMinus()),
-      T.vec3(d.xy.mul(2).sub(1).mul(pud.oneMinus()).mul(farK.oneMinus()), rough),
-      T.vec3(d.z.mul(shadeK.mul(0.25).oneMinus()), pud, 0),
+      T.vec3(tilt.mul(pud.oneMinus()), T.mix(rough, 0.03, pud)),
+      T.vec3(hole, pud, 0),
     );
   })().toVar('ground');
 

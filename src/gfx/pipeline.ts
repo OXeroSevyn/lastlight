@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
-import { traa } from 'three/addons/tsl/display/TRAANode.js';
+import { taau } from 'three/addons/tsl/display/TAAUNode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { T, type N } from './tsl';
 import { U } from './world-uniforms';
@@ -8,14 +8,18 @@ import { U_outside } from './materials';
 import type { SunLight } from 'three/addons/lights/SunLight.js';
 
 export type Quality = 'low' | 'medium' | 'high';
-export const PRESETS: Record<Quality, { ratio: number; shadow: number; ao: number; density: number }> = {
-  low: { ratio: 0.75, shadow: 1024, ao: 0, density: 0.35 },
-  medium: { ratio: 0.85, shadow: 1536, ao: 0.5, density: 0.6 },
-  high: { ratio: 1.5, shadow: 2048, ao: 0.5, density: 0.85 },
+/** `output` caps the finished picture and `scene` the 3D drawing behind it, both in pixels per CSS pixel. */
+export const PRESETS: Record<Quality, { output: number; scene: number; shadow: number; ao: number; density: number }> = {
+  low: { output: 1, scene: 0.62, shadow: 1024, ao: 0, density: 0.35 },
+  medium: { output: 1.25, scene: 0.8, shadow: 1536, ao: 0.5, density: 0.6 },
+  high: { output: 1.5, scene: 1.1, shadow: 2048, ao: 0.5, density: 0.85 },
 };
+const LOWEST = 0.5;
 
 /** Screen-wide effects driven by the game. */
 export const SCREEN = { cold: T.uniform(0), fade: T.uniform(0) };
+/** 0 leaves the picture alone, 1 is the strongest sharpening that makes no halos. */
+export const SHARPEN = T.uniform(0.7);
 
 export async function createRenderer(canvas: HTMLCanvasElement): Promise<THREE.WebGPURenderer> {
   const renderer = new THREE.WebGPURenderer({ canvas, forceWebGL: true, antialias: false, powerPreference: 'high-performance' });
@@ -44,6 +48,13 @@ export class Pipeline {
   /** Set once lowering the resolution turned out not to help. */
   private pointless = false;
   private old: { dispose(): void }[] = [];
+  private scaled: { setResolutionScale(s: number): unknown; setSize(w: number, h: number): void }[] = [];
+  private occlusion: { resolutionScale: number } | null = null;
+  private frame = 0;
+  /** How much of each new frame goes into the averaged picture. */
+  private readonly renew = T.uniform(0.05);
+  private flash = 0;
+  private readonly eye = new THREE.Vector3();
 
   constructor(readonly renderer: THREE.WebGPURenderer, private readonly scene: THREE.Scene, private readonly camera: THREE.PerspectiveCamera, private readonly sun: InstanceType<typeof SunLight>) {
     this.post = new THREE.RenderPipeline(renderer);
@@ -54,6 +65,7 @@ export class Pipeline {
     this.built = aoScale;
     for (const o of this.old) o.dispose();
     this.old = [];
+    this.occlusion = null;
     const { scene, camera } = this;
     // Normals, depth and motion first; then occlusion; then the lit image
     const pre = T.pass(scene, camera);
@@ -62,12 +74,14 @@ export class Pipeline {
     camera.layers.enable(1);
     pre.setMRT(T.mrt({ output: T.normalView, velocity: T.velocity }));
     const depth = pre.getTextureNode('depth');
-    const beauty = T.pass(scene, camera);
+    // The lit pass starts from the depth found above, so hidden surfaces are never lit. Only grass and small plants still have to be sorted
+    const beauty = T.pass(scene, camera, { depthTexture: pre.renderTarget.depthTexture, autoClearDepth: false });
+    this.nudge(pre);
     // The cabin's walls keep most sky light out; this scales it indoors
     const indoor = T.mix(U.interiorAO, T.float(1), U_outside());
     if (aoScale > 0) {
       const pass = ao(depth, pre.getTextureNode(), camera);
-      pass.resolutionScale = aoScale;
+      this.occlusion = pass as unknown as { resolutionScale: number };
       pass.useTemporalFiltering = true;
       (pass.radius as N).value = 0.6;
       (pass.samples as N).value = 10;
@@ -75,15 +89,30 @@ export class Pipeline {
       beauty.contextNode = T.builtinAOContext((pass.getTextureNode() as N).sample(T.screenUV).r.mul(indoor));
     } else beauty.contextNode = T.builtinAOContext(indoor);
 
-    const smooth = traa(beauty.getTextureNode(), depth, pre.getTextureNode('velocity'), camera) as N;
+    this.scaled = [pre, beauty] as never;
+    // Rebuilds a full-size picture from several smaller, slightly shifted ones
+    const smooth = taau(beauty.getTextureNode(), depth, pre.getTextureNode('velocity'), camera) as N;
+    smooth.currentFrameWeight = this.renew;
     this.onDepth?.(depth);
     const top = T.pass(this.overlay, camera), over = top.getTextureNode();
     const image = T.Fn(() => {
-      const c = smooth.toVar(), from = T.screenUV.sub(0.5), r = from.length().toVar();
+      const from = T.screenUV.sub(0.5), r = from.length().toVar();
       // Cold: sight narrows and the edges lose focus
       const k = SCREEN.cold.mul(T.smoothstep(0.22, 0.7, r)).toVar();
       const tex = smooth.getTextureNode ? smooth.getTextureNode() : smooth;
-      const rgb = c.rgb.toVar();
+      // Averaging frames softens the picture. This puts the crispness back, limited by local contrast so edges get no halo (AMD's RCAS)
+      const px = T.vec2(1).div(T.vec2(tex.size()));
+      const tap = (x: number, y: number): N => {
+        const s = tex.sample(T.screenUV.add(px.mul(T.vec2(x, y)))).rgb.max(0).toVar();
+        return s.div(T.max(s.r, T.max(s.g, s.b)).add(1)).toVar();
+      };
+      const e = tap(0, 0), n = tap(0, -1), w = tap(-1, 0), x = tap(1, 0), s = tap(0, 1);
+      const lo = T.min(T.min(n, w), T.min(x, s)).toVar(), hi = T.max(T.max(n, w), T.max(x, s)).toVar();
+      const down = T.min(lo, e).div(hi.mul(4).max(1e-5)), up = T.max(hi, e).oneMinus().div(lo.mul(4).sub(4).min(-1e-5));
+      const lobes = T.max(down.negate(), up).toVar();
+      const lobe = T.max(-0.1875, T.max(lobes.r, T.max(lobes.g, lobes.b)).min(0)).mul(SHARPEN).toVar();
+      const crisp = n.add(w).add(x).add(s).mul(lobe).add(e).div(lobe.mul(4).add(1)).clamp(0, 0.995).toVar();
+      const rgb = crisp.div(T.max(crisp.r, T.max(crisp.g, crisp.b)).oneMinus()).toVar();
       T.If(k.greaterThan(0.004), () => {
         const blur = T.vec3(0).toVar();
         for (let i = 0; i < 8; i++) {
@@ -113,6 +142,16 @@ export class Pipeline {
     this.post.needsUpdate = true;
   }
 
+  /** Sets the first pass a hair further back, so that rounding never makes a surface hide itself in the second. */
+  private nudge(pass: { updateBefore(f: unknown): void }): void {
+    const gl = (this.renderer.backend as unknown as { gl: WebGL2RenderingContext }).gl, draw = pass.updateBefore.bind(pass);
+    pass.updateBefore = (f) => {
+      gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(0.5, 4);
+      draw(f);
+      gl.polygonOffset(0, 0); gl.disable(gl.POLYGON_OFFSET_FILL);
+    };
+  }
+
   setQuality(q: Quality): void {
     this.quality = q;
     this.auto = 1; this.before = 0; this.pointless = false; this.slow = this.fast = 0;
@@ -126,16 +165,29 @@ export class Pipeline {
     this.resize();
   }
 
-  get ratio(): number { return Math.min(devicePixelRatio, PRESETS[this.quality].ratio) * this.auto; }
+  /** Pixels per CSS pixel in the finished picture. Never lowered during play: stretching the picture is what blurs it. */
+  get ratio(): number { return Math.min(devicePixelRatio, PRESETS[this.quality].output); }
+  /** Size of the 3D drawing, as a share of the finished picture. */
+  get scale(): number { return Math.min(1, PRESETS[this.quality].scene / this.ratio) * this.auto; }
+
+  private rescale(): void {
+    const s = this.scale;
+    // Both at once: they share one depth buffer, which a later resize would throw away half way through a frame
+    const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+    for (const p of this.scaled) { p.setResolutionScale(s); p.setSize(size.x, size.y); }
+    if (this.occlusion) this.occlusion.resolutionScale = PRESETS[this.quality].ao * s;
+    U.mip.value = Math.log2(s) - 0.6;
+  }
 
   resize(): void {
     this.renderer.setPixelRatio(this.ratio);
     this.renderer.setSize(innerWidth, innerHeight, false);
+    this.rescale();
     this.camera.aspect = innerWidth / innerHeight;
     this.camera.updateProjectionMatrix();
   }
 
-  /** Lowers resolution after a run of slow frames, and restores it slowly. */
+  /** Draws the 3D scene smaller after a run of slow frames, and restores it slowly. */
   adapt(ms: number): void {
     if (ms > 200) return; // a hidden tab or a pause, not a slow graphics card
     // Judged on the average: just short of 60 fps, frames alternate between one and two screen refreshes
@@ -144,16 +196,23 @@ export class Pipeline {
     this.fast = this.average < 17.5 ? this.fast + 1 : 0;
     if (this.slow > 45 && !this.pointless) {
       this.slow = 0;
-      if (this.auto > 0.56) {
+      if (this.auto > LOWEST + 0.01) {
         if (!this.before) { this.before = this.average; this.from = this.auto; }
-        this.auto = Math.max(0.55, this.auto - 0.1); this.resize();
+        this.auto = Math.max(LOWEST, this.auto - 0.1); this.rescale();
       } else if (this.before && this.average > this.before * 0.9) {
         // The screen or the browser sets the pace, not the graphics card: give the sharpness back
-        this.auto = this.from; this.pointless = true; this.resize();
+        this.auto = this.from; this.pointless = true; this.rescale();
       }
     }
-    if (this.fast > 900 && this.auto < 1) { this.auto = Math.min(1, this.auto + 0.05); this.fast = 0; this.before = 0; this.resize(); }
+    if (this.fast > 900 && this.auto < 1) { this.auto = Math.min(1, this.auto + 0.05); this.fast = 0; this.before = 0; this.rescale(); }
   }
 
-  render(): void { this.post.render(); }
+  render(): void {
+    // After lightning or a jump the old light is wrong, so it is replaced within a few frames instead of fading out as sparks
+    const jumped = this.eye.distanceToSquared(this.camera.position) > 4, lit = Math.abs(U.flash.value - this.flash) > 0.02;
+    this.eye.copy(this.camera.position); this.flash = U.flash.value;
+    this.renew.value = jumped || lit ? 0.5 : Math.max(0.05, this.renew.value * 0.85);
+    U.dither.value = (this.frame = (this.frame + 1) % 64) * 5.588238;
+    this.post.render();
+  }
 }
