@@ -45,8 +45,9 @@ export class Pipeline {
   private average = 16;
   private before = 0;
   private from = 1;
-  /** Set once lowering the resolution turned out not to help. */
-  private pointless = false;
+  /** Frames to wait before lowering the resolution again, after it turned out not to help. */
+  private wait = 0;
+  private patience = 3600;
   private old: { dispose(): void }[] = [];
   private scaled: { setResolutionScale(s: number): unknown; setSize(w: number, h: number): void }[] = [];
   private occlusion: { resolutionScale: number } | null = null;
@@ -154,7 +155,7 @@ export class Pipeline {
 
   setQuality(q: Quality): void {
     this.quality = q;
-    this.auto = 1; this.before = 0; this.pointless = false; this.slow = this.fast = 0;
+    this.auto = 1; this.before = 0; this.wait = 0; this.patience = 3600; this.slow = this.fast = 0;
     const p = PRESETS[q];
     if (this.sun.shadow.mapSize.x !== p.shadow) {
       this.sun.shadow.mapSize.set(p.shadow, p.shadow);
@@ -194,14 +195,16 @@ export class Pipeline {
     this.average += (ms - this.average) * 0.05;
     this.slow = this.average > 18 ? this.slow + 1 : Math.max(0, this.slow - 2);
     this.fast = this.average < 17.5 ? this.fast + 1 : 0;
-    if (this.slow > 45 && !this.pointless) {
+    if (this.wait > 0) this.wait--;
+    if (this.slow > 45 && !this.wait) {
       this.slow = 0;
       if (this.auto > LOWEST + 0.01) {
         if (!this.before) { this.before = this.average; this.from = this.auto; }
         this.auto = Math.max(LOWEST, this.auto - 0.1); this.rescale();
       } else if (this.before && this.average > this.before * 0.9) {
-        // The screen or the browser sets the pace, not the graphics card: give the sharpness back
-        this.auto = this.from; this.pointless = true; this.rescale();
+        // Something other than the graphics card sets the pace: give the sharpness back. It may only be a busy
+        // moment on the computer, so this is tried again later, less often each time
+        this.auto = this.from; this.before = 0; this.wait = this.patience; this.patience *= 2; this.rescale();
       }
     }
     if (this.fast > 900 && this.auto < 1) { this.auto = Math.min(1, this.auto + 0.05); this.fast = 0; this.before = 0; this.rescale(); }
