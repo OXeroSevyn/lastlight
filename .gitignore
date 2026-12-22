@@ -3,3 +3,6 @@ dist
 .asset-cache
 .vercel
 *.zip
+
+.vercel
+.env*
