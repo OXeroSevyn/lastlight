@@ -122,7 +122,9 @@
 .ui .field { display: grid; grid-template-columns: 1fr auto; gap: .35em 1em; align-content: start; min-width: 0; }
 .ui .field legend { padding: 0; margin-bottom: .35em; }
 .ui .field output { font-family: 'B612 Mono', Consolas, monospace; font-weight: 700; }
-.ui .range, .ui .choice, .ui .toggle { grid-column: 1 / -1; }
+.ui .range, .ui .choice, .ui .toggle, .ui .note-row { grid-column: 1 / -1; }
+.ui .note-row { display: grid; justify-items: start; }
+.ui .note-row > :not(:empty) { margin-top: .5em; }
 
 /* Sliders are read like an instrument scale: ticks below the line, a pointer across it. */
 .ui .range { position: relative; height: 2.2em; }

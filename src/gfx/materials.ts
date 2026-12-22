@@ -3,6 +3,7 @@ import { T, type N } from './tsl';
 import { U } from './world-uniforms';
 import { mapTexture, type TextureId } from './assets';
 import { softNoise3 } from './noise-texture';
+import { LOOK, painted } from './cel';
 
 /** Rain darkens a surface and makes it glossy, but only where sky can reach it. */
 export function wetness(): N {
@@ -35,6 +36,14 @@ export function surface(id: TextureId, o: { scale?: number; tint?: number; metal
   const m = new THREE.MeshStandardNodeMaterial();
   const st = T.uv().div(o.scale ?? 1.5);
   const arm = T.texture(mapTexture(id, 'arm'), st).bias(U.mip);
+  if (LOOK.cel) {
+    const dry = painted((blur) => T.texture(mapTexture(id, 'diff'), st).bias(blur).rgb, 5).mul(T.color(o.tint ?? 0xffffff)).mul(2.1);
+    DRY.set(m, dry);
+    m.colorNode = applyWet(dry, T.float(1), 0.9).color;
+    m.side = o.side ?? THREE.FrontSide;
+    cache.set(key, m);
+    return m;
+  }
   // Slow variation across the world breaks up repetition
   const macro = softNoise3(T.positionWorld.mul(0.7)).mul(0.16).add(1);
   const color = T.texture(mapTexture(id, 'diff'), st).bias(U.mip).rgb.mul(T.color(o.tint ?? 0xffffff)).mul(macro);
@@ -50,20 +59,24 @@ export function surface(id: TextureId, o: { scale?: number; tint?: number; metal
 }
 
 /** Rebuilds a loaded material so it reacts to rain like everything else. */
+/** Colours before rain darkens them, for the cel shaded look. */
+export const DRY = new WeakMap<THREE.Material, N>();
+
 export function toNodeMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandardNodeMaterial {
   const m = new THREE.MeshStandardNodeMaterial();
   m.name = src.name;
   const cut = src.transparent || src.alphaTest > 0;
   for (const t of [src.map, src.normalMap, src.roughnessMap]) if (t) t.anisotropy = 8;
   const base = src.map ? T.texture(src.map).bias(U.mip) : T.vec4(1);
-  const color = base.rgb.mul(T.color(src.color));
+  const color = LOOK.cel && src.map && !cut ? painted((blur) => T.texture(src.map!).bias(blur).rgb, 4).mul(T.color(src.color)).mul(1.8) : base.rgb.mul(T.color(src.color));
   const arm = src.roughnessMap ? T.texture(src.roughnessMap).bias(U.mip) : null;
   const wet = applyWet(color, arm ? arm.g.mul(src.roughness) : T.float(src.roughness), 0.85);
+  DRY.set(m, color);
   m.colorNode = cut ? T.vec4(wet.color, base.a) : wet.color;
   m.roughnessNode = wet.rough.clamp(0.06, 1);
   m.metalnessNode = arm ? arm.b.mul(src.metalness) : T.float(src.metalness);
-  if (arm && src.aoMap) m.aoNode = arm.r;
-  if (src.normalMap) m.normalNode = T.normalMap(T.texture(src.normalMap).bias(U.mip), T.vec2(src.normalScale.x, src.normalScale.y));
+  if (!LOOK.cel && arm && src.aoMap) m.aoNode = arm.r;
+  if (!LOOK.cel && src.normalMap) m.normalNode = T.normalMap(T.texture(src.normalMap).bias(U.mip), T.vec2(src.normalScale.x, src.normalScale.y));
   m.side = src.side;
   if (cut) m.alphaTest = 0.4;
   m.userData.map = src.map;

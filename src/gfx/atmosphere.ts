@@ -4,6 +4,7 @@ import { SunLight } from 'three/addons/lights/SunLight.js';
 import { SunLightNode } from 'three/addons/lights/SunLightNode.js';
 import { T, type N } from './tsl';
 import { U } from './world-uniforms';
+import { celSky, LOOK } from './cel';
 import { clamp, lerp, smooth } from '../world/noise';
 
 (SunLight as unknown as { registerNode(n: unknown): void }).registerNode(SunLightNode);
@@ -21,6 +22,7 @@ const softShadow = T.Fn(({ depthTexture, shadowCoord, shadow, depthLayer }: N) =
     if (depthTexture.isArrayTexture) depth = depth.depth(depthLayer);
     sum = sum.add(depth.compare(shadowCoord.z));
   }
+  if (LOOK.cel) return T.smoothstep(0.3, 0.7, sum.div(5));
   // One sample in five finding a gap between needles is a speck, not a patch of sun
   return sum.div(5).sub(0.2).div(0.8).max(0);
 });
@@ -101,6 +103,7 @@ export class Atmosphere {
     s.mieDirectionalG.value = 0.8;
     s.cloudElevation.value = 0.5;
     const dir = T.normalize(T.positionWorld.sub(T.cameraPosition));
+    if (disc && LOOK.cel) { s.material.colorNode = T.Fn(() => celSky(dir.toVar(), haze(dir)))(); return sky; }
     s.material.colorNode = T.Fn(() => {
       const c = T.vec3(s.skyNode.rgb).min(26).toVar();
       const l = c.dot(T.vec3(0.25, 0.6, 0.15));

@@ -3,6 +3,7 @@ import { T, type N } from '../gfx/tsl';
 import { U } from '../gfx/world-uniforms';
 import { mapTexture, twig } from '../gfx/assets';
 import { applyWet } from '../gfx/materials';
+import { LOOK, painted, PALETTE, rgb } from '../gfx/cel';
 import { softNoise3 } from '../gfx/noise-texture';
 import { placed, tint, turnedNormal } from './scatter';
 import { clamp, lerp, rng } from './noise';
@@ -256,17 +257,21 @@ function crossfade(m: THREE.NodeMaterial, near: number | null, far: number | nul
   m.maskShadowNode = solid;
 }
 
+const needles = (): N => T.mix(rgb(PALETTE.needles[0]), rgb(PALETTE.needles[1]), tint());
+
 export function leafMaterial(near: number | null, far: number | null): THREE.NodeMaterial {
   const m = new THREE.MeshSSSNodeMaterial({ side: THREE.DoubleSide });
   const tex = T.texture(boughMap()).bias(U.mip);
-  const color = tex.rgb.mul(T.mix(T.vec3(0.62, 0.74, 0.6), T.vec3(1.0, 0.98, 0.72), tint())).mul(0.92);
+  // Drawn, a bough has three flat tones: deep inside the crown, along the branch, and at the tips
+  const color = LOOK.cel ? needles().mul(T.smoothstep(0.42, 0.46, occlusion()).mul(0.4).add(T.smoothstep(0.7, 0.74, occlusion()).mul(0.35)).add(0.5))
+    : tex.rgb.mul(T.mix(T.vec3(0.62, 0.74, 0.6), T.vec3(1.0, 0.98, 0.72), tint())).mul(0.92);
   const wet = applyWet(color, T.float(0.72), 0.7);
   m.colorNode = T.vec4(wet.color, tex.a);
   m.alphaTest = 0.4;
   m.roughnessNode = wet.rough;
   m.metalness = 0;
   m.specularIntensity = 0.45;
-  m.aoNode = occlusion();
+  if (!LOOK.cel) m.aoNode = occlusion();
   m.positionNode = placed('tree');
   m.normalNode = T.transformNormalToView(turnedNormal()).normalize();
   // Light coming through the needles when looking toward the sun
@@ -285,16 +290,16 @@ export function woodMaterial(near: number | null, far: number | null): THREE.Nod
   const st = T.uv(), arm = T.texture(mapTexture('bark', 'arm'), st).bias(U.mip);
   const low = T.varying(T.smoothstep(0.5, 6, T.positionGeometry.y).oneMinus());
   const moss = T.smoothstep(0.1, 0.55, softNoise3(T.positionWorld.mul(1.7)).add(turnedNormal().z.mul(-0.35))).mul(low);
-  const bark = T.texture(mapTexture('bark', 'diff'), st).bias(U.mip).rgb.mul(0.8);
+  const bark = LOOK.cel ? painted((blur) => T.texture(mapTexture('bark', 'diff'), st).bias(blur).rgb, 4).mul(2) : T.texture(mapTexture('bark', 'diff'), st).bias(U.mip).rgb.mul(0.8);
   const wet = applyWet(T.mix(bark, T.vec3(0.05, 0.065, 0.022), moss.mul(0.6)), arm.g, 0.9);
   m.colorNode = wet.color;
   m.roughnessNode = wet.rough;
   m.metalness = 0;
-  m.aoNode = arm.r.mul(occlusion());
+  m.aoNode = LOOK.cel ? occlusion() : arm.r.mul(occlusion());
   m.positionNode = placed('tree');
   const n = turnedNormal(), side = T.normalize(T.vec3(n.z.negate(), 0, n.x));
   const t = T.texture(mapTexture('bark', 'nor'), st).bias(U.mip).xyz.mul(2).sub(1);
-  m.normalNode = T.transformNormalToView(T.normalize(n.add(side.mul(t.x.mul(1.8))).sub(T.vec3(0, 1, 0).mul(t.y.mul(1.8))))).normalize();
+  m.normalNode = LOOK.cel ? T.transformNormalToView(n).normalize() : T.transformNormalToView(T.normalize(n.add(side.mul(t.x.mul(1.8))).sub(T.vec3(0, 1, 0).mul(t.y.mul(1.8))))).normalize();
   crossfade(m, near, far);
   return m;
 }
@@ -361,7 +366,9 @@ export function billboardMaterial(tex: THREE.Texture, near: number): THREE.NodeM
   // Undo the encoding, and the darkening that empty neighbours cause in small mip levels
   const enc = c.rgb.div(T.max(c.a, 0.35));
   const albedo = enc.mul(enc).mul(0.5).mul(T.mix(T.vec3(0.74, 0.86, 0.8), T.vec3(1.18, 1.1, 0.86), tint()));
-  m.colorNode = T.vec4(albedo.mul(U.wet.mul(0.3).oneMinus()), c.a);
+  const l = albedo.dot(T.vec3(0.3, 0.6, 0.1));
+  const drawn = LOOK.cel ? needles().mul(T.smoothstep(0.012, 0.016, l).mul(0.35).add(T.smoothstep(0.03, 0.036, l).mul(0.35)).add(0.5)) : albedo;
+  m.colorNode = T.vec4(drawn.mul(U.wet.mul(0.3).oneMinus()), c.a);
   m.alphaTest = 0.28;
   m.roughness = 0.9;
   m.metalness = 0;

@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { plain, surface } from '../gfx/materials';
+import { COVER, LOOK } from '../gfx/cel';
 import { T, type N } from '../gfx/tsl';
 import { U } from '../gfx/world-uniforms';
 import { Builder } from './builder';
@@ -34,6 +35,7 @@ export function makeFlame(w: number, h: number): { mesh: THREE.Mesh; level: N } 
   const body = T.smoothstep(0, 0.55, T.float(1).sub(p.y).mul(T.float(1).sub(x.abs().mul(1.35))).add(n.mul(0.34)).sub(0.12)).mul(T.smoothstep(0, 0.09, p.y));
   const heat = body.mul(body).mul(T.float(1.25).sub(p.y));
   m.colorNode = T.mix(T.vec3(1.5, 0.22, 0.02), T.vec3(3.4, 1.75, 0.5), heat.clamp(0, 1)).mul(body).mul(level).mul(2.2);
+  if (LOOK.cel) m.mrtNode = COVER(body.mul(level).clamp(0, 1), T.float(1));
   const g = new THREE.PlaneGeometry(w, h);
   g.translate(0, h / 2, 0);
   const mesh = new THREE.Mesh(g, m);

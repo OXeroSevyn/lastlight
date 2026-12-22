@@ -26,6 +26,9 @@ Open http://localhost:5210. You need a browser with WebGL 2.
 
 If the browser will not capture the mouse, hold a mouse button and drag to look.
 
+**Look.** Settings has two looks: Realistic, and Cel shaded with flat colours and ink lines. Changing it reloads the page,
+so change it from the title screen: a reload ends the current run.
+
 **Stuck?** The note on the cabin table says what each relay needs. "Call valley control" at the radio tells you
 the next step. The stove, the camp fire and the two flasks bring your warmth back.
 
@@ -44,6 +47,7 @@ You only need it to change them. Every asset has a generated stand-in, so a miss
 | `?debug` | Shows frame time, draw calls, resolution, storm and warmth, and exposes `G` in the console |
 | `?shot=1` … `?shot=8` | Fixed cameras, for comparing pictures between changes |
 | `?offline` | Acts as if no asset could be loaded |
+| `?look=cel`, `?look=realistic` | Starts in that look, whatever the settings say |
 
 ## How it is put together
 
@@ -62,6 +66,10 @@ The picture goes through a depth and motion pass, ambient occlusion, the lit sce
 bloom, sharpening and colour grading. The lit scene reuses the depth of the first pass, so hidden surfaces are never lit.
 The finished picture is always full size; only the 3D scene is drawn smaller when needed. Rain and breath are drawn last,
 so the upscaling does not smear them.
+
+The cel shaded look is made of the same scene. `src/gfx/cel.ts` holds its stepped light, colours, sky and ink lines, and each
+material asks `LOOK.cel` once, when it is built, which of the two it should be. In that look there is no ambient occlusion;
+a pass that draws ink lines where depth or direction breaks takes its place, before the upscaling so that the lines are smooth.
 
 ## Performance
 

@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { T } from '../gfx/tsl';
 import { U } from '../gfx/world-uniforms';
+import { COVER, LOOK } from '../gfx/cel';
 import { height, STREAM, STREAM_Y } from './layout';
 
 /** The stream: a ribbon that follows its bed, clear at the edges and broken into foam where it drops. */
@@ -59,6 +60,14 @@ export function buildStream(): THREE.Mesh {
   const facing = T.normalize(T.cameraPosition.sub(T.positionWorld)).y.abs();
   const body = T.smoothstep(0, 0.45, depth).mul(0.6).add(facing.oneMinus().pow(3).mul(0.4));
   m.opacityNode = T.max(body, foam).mul(T.smoothstep(0.0, 0.05, depth)).clamp(0, 0.96);
+  if (LOOK.cel) {
+    // Three flat tones that slide past each other: deep, light and foam
+    const swirl = fine.add(broad.mul(0.8));
+    m.colorNode = T.mix(T.mix(T.vec3(0.03, 0.17, 0.27), T.vec3(0.07, 0.32, 0.42), T.smoothstep(0.02, 0.05, swirl)), T.vec3(0.85, 0.93, 0.95), T.smoothstep(0.3, 0.34, foam));
+    m.opacityNode = T.smoothstep(0, 0.04, depth).mul(0.94);
+    m.normalNode = T.transformNormalToView(T.vec3(0, 1, 0)).normalize();
+    m.mrtNode = COVER(T.float(1), T.output.a);
+  }
   const mesh = new THREE.Mesh(g, m);
   mesh.receiveShadow = true;
   mesh.renderOrder = 1;

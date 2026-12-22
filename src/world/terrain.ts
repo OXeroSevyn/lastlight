@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu';
 import { T, type N } from '../gfx/tsl';
 import { U } from '../gfx/world-uniforms';
 import { groundArrays } from '../gfx/assets';
+import { flat, LOOK, PALETTE, rgb } from '../gfx/cel';
 import { rockRelief, softNoise } from '../gfx/noise-texture';
 import { clamp, fbm, smooth } from './noise';
 import { height, rockiness, SPOTS, streamDistance, trailDistance } from './layout';
@@ -152,8 +153,13 @@ function terrainMaterial(): THREE.MeshStandardNodeMaterial {
         const at = (i === 5 ? cliff : p).div(SCALE[i]), gx = (i === 5 ? cx : dx).div(SCALE[i]), gy = (i === 5 ? cy : dy).div(SCALE[i]);
         // Most places show two or three of the six, so the others are never read
         T.If(weight.greaterThan(0.03), () => {
-          ci.assign(T.texture(color, at).depth(T.int(i)).grad(gx, gy));
           di.assign(T.texture(detail, at).depth(T.int(i)).grad(gx, gy));
+          if (LOOK.cel) {
+            // One flat colour each, and a lighter one for stones or for broad patches
+            const [a, b] = PALETTE.ground[i], k = i > 2 ? T.smoothstep(0.5, 0.56, di.a) : T.smoothstep(0.06, 0.1, i === 1 ? n3 : n2);
+            ci.assign(T.vec4(T.mix(rgb(a), rgb(b), k), 0.95));
+            if (i === 3) ci.assign(T.vec4(ci.rgb.mul(T.smoothstep(0.3, 0.33, di.a).mul(0.35).add(0.65)).add(T.smoothstep(0.66, 0.69, di.a).mul(0.07)), 0.95));
+          } else ci.assign(T.texture(color, at).depth(T.int(i)).grad(gx, gy));
           hi.assign(weight.add(di.a.mul(0.45)));
         });
         cs.push(ci); ds.push(di); hs.push(hi);
@@ -161,7 +167,7 @@ function terrainMaterial(): THREE.MeshStandardNodeMaterial {
       // Height blending: stones stay on top while soil fills the gaps
       let top: N = hs[0];
       for (let i = 1; i < 6; i++) top = T.max(top, hs[i]);
-      const edge = top.sub(0.24).toVar();
+      const edge = top.sub(LOOK.cel ? 0.03 : 0.24).toVar(); // in the drawn look, one kind of ground ends where the next begins
       const sum = T.float(0.0001).toVar(), c = T.vec4(0).toVar(), d = T.vec4(0).toVar();
       for (let i = 0; i < 6; i++) {
         const b = hs[i].sub(edge).max(0).toVar();
@@ -169,10 +175,15 @@ function terrainMaterial(): THREE.MeshStandardNodeMaterial {
       }
       c.divAssign(sum); d.divAssign(sum);
       // Scanned soil is redder than this place should be
+      if (LOOK.cel) {
+        albedo.assign(c.rgb);
+        hole.assign(shadeK.mul(0.12).oneMinus());
+      } else {
       const cool = T.mix(T.vec3(0.78, 0.86, 0.74), T.vec3(0.9, 0.9, 0.88), T.max(trail, T.max(bed, rock)));
       albedo.assign(c.rgb.mul(macro).mul(cool));
       tilt.assign(d.xy.mul(2).sub(1));
       hole.assign(d.z.mul(shadeK.mul(0.25).oneMinus()));
+      }
       // Rain: soaked soil, then puddles in level hollows of the trail
       pud.assign(T.smoothstep(0.1, 0.42, hollow.add(trail.mul(0.25)).sub(d.a.mul(0.25)))
         .mul(T.smoothstep(0.985, 0.997, up)).mul(T.smoothstep(0.55, 1, U.wet)).mul(T.max(trail, 0.25)).mul(bed.oneMinus()));
@@ -203,7 +214,8 @@ function terrainMaterial(): THREE.MeshStandardNodeMaterial {
       const far = T.mix(green, scree, bare).mul(crease).toVar();
       // Snow lies on ledges near the tops and lasts longest down in the gullies
       const snow = T.smoothstep(0, 1, high.sub(300).div(110).add(up.sub(0.78).mul(3.2)).add(gully.z.oneMinus().sub(0.55).mul(1.3))).mul(T.smoothstep(0.5, 0.68, up.add(lean.length().mul(-0.06)))).toVar();
-      far.assign(T.mix(far, T.vec3(0.62, 0.66, 0.72).mul(crease.mul(0.35).add(0.65)), snow));
+      if (LOOK.cel) far.assign(T.mix(flat(far.mul(2.1), 6, 1.5).mul(T.vec3(0.95, 0.98, 1.12)), T.vec3(0.8, 0.86, 0.95), T.smoothstep(0.45, 0.52, snow)));
+      else far.assign(T.mix(far, T.vec3(0.62, 0.66, 0.72).mul(crease.mul(0.35).add(0.65)), snow));
       albedo.assign(T.mix(albedo, far, farK));
       tilt.assign(T.mix(tilt, T.vec2(lean.x, lean.y.negate()).mul(snow.mul(0.45).oneMinus()), farK));
       hole.assign(T.mix(hole, T.float(1), farK));
@@ -222,6 +234,7 @@ function terrainMaterial(): THREE.MeshStandardNodeMaterial {
   m.metalness = 0;
   m.aoNode = ground[2].x;
   const n = T.normalWorldGeometry, t = ground[1];
+  if (LOOK.cel) { m.normalNode = T.transformNormalToView(T.normalize(T.vec3(n.x.add(t.x), n.y, n.z.sub(t.y)))); return m; }
   const ripple = T.mx_noise_vec3(T.vec3(T.positionWorld.xz.mul(9), U.time.mul(4))).xy.mul(0.05).mul(ground[2].y).mul(U.rain);
   // Image rows run toward +z, and green points up the image, so its sign flips
   m.normalNode = T.transformNormalToView(T.normalize(T.vec3(n.x.add(t.x).add(ripple.x), n.y, n.z.sub(t.y).add(ripple.y))));

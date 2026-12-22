@@ -5,6 +5,7 @@ import { Physics } from './game/physics';
 import { Input, Player } from './game/player';
 import { loadAll } from './gfx/assets';
 import { Atmosphere } from './gfx/atmosphere';
+import { LOOK, useCelLight, type Look } from './gfx/cel';
 import { createRenderer, Pipeline, PRESETS, SCREEN } from './gfx/pipeline';
 import { U } from './gfx/world-uniforms';
 import { loadSettings, UI } from './ui/ui';
@@ -27,6 +28,10 @@ const SHOTS: [number, number, number, number, number, number, boolean?][] = [
 const query = new URLSearchParams(location.search);
 const canvas = document.querySelector<HTMLCanvasElement>('canvas')!, root = document.querySelector<HTMLElement>('#ui')!;
 const settings = loadSettings(), sound = new Sound();
+// `?look=cel` or `?look=realistic` in the address wins over the saved choice
+const asked = query.get('look'), look: Look = asked === 'cel' || asked === 'realistic' ? asked : settings.look;
+LOOK.cel = look === 'cel';
+if (LOOK.cel) useCelLight();
 sound.setVolume(settings.volume);
 let game: Game | null = null, pipe: Pipeline | null = null, input: Input | null = null, camera: THREE.PerspectiveCamera | null = null;
 
@@ -45,12 +50,19 @@ const pause = () => {
   if (!game || game.mode !== 'play') return;
   game.mode = 'pause'; input!.active = false; input!.release(); sound.suspend(); ui.show('pause');
 };
-const ui = new UI(root, settings, {
+const ui = new UI(root, settings, look, {
   start: () => { void sound.start(); game?.begin(); play(); },
   resume: () => { if (game) game.mode = 'play'; play(); },
   restart: () => { void sound.start(); game?.begin(); play(); },
   title: () => { if (!game) return; game.reset(); game.mode = 'title'; input!.active = false; sound.resume(); ui.show('title'); },
   change: (s) => { Object.assign(settings, s); applySettings(); },
+  // From here on the choice counts, not the address, however the page is loaded again
+  look: (chosen) => {
+    const url = new URL(location.href);
+    url.searchParams.delete('look');
+    if (loadSettings().look !== chosen) url.searchParams.set('look', chosen); // the browser would not save it
+    history.replaceState(history.state, '', url);
+  },
 });
 
 async function boot(): Promise<void> {

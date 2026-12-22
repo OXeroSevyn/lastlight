@@ -5,6 +5,7 @@ import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { T, type N } from './tsl';
 import { U } from './world-uniforms';
 import { U_outside } from './materials';
+import { inked, LOOK } from './cel';
 import type { SunLight } from 'three/addons/lights/SunLight.js';
 
 export type Quality = 'low' | 'medium' | 'high';
@@ -25,7 +26,7 @@ export async function createRenderer(canvas: HTMLCanvasElement): Promise<THREE.W
   const renderer = new THREE.WebGPURenderer({ canvas, forceWebGL: true, antialias: false, powerPreference: 'high-performance' });
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
-  renderer.toneMapping = THREE.AgXToneMapping;
+  renderer.toneMapping = LOOK.cel ? THREE.NeutralToneMapping : THREE.AgXToneMapping; // AgX would wash out flat colours
   await renderer.init();
   return renderer;
 }
@@ -62,6 +63,7 @@ export class Pipeline {
   }
 
   private build(aoScale: number): void {
+    if (LOOK.cel) aoScale = 0; // soft corner shading has no place among flat colours
     if (this.built === aoScale) return;
     this.built = aoScale;
     for (const o of this.old) o.dispose();
@@ -91,8 +93,18 @@ export class Pipeline {
     } else beauty.contextNode = T.builtinAOContext(indoor);
 
     this.scaled = [pre, beauty] as never;
+    let lit: N = beauty.getTextureNode();
+    if (LOOK.cel) {
+      // Lines go in before the frames are averaged, which smooths them like every other edge
+      const targets = T.mrt({ output: T.output, plants: T.vec4(0, 0, 0, T.output.a) });
+      targets.setBlendMode('plants', new THREE.BlendMode(THREE.MaterialBlending)); // glass and flames must not wipe out what is behind them
+      beauty.setMRT(targets);
+      lit = T.rtt(inked(lit, beauty.getTextureNode('plants'), depth, pre.getTextureNode(), camera.near, camera.far));
+      this.scaled.push(lit);
+      this.old.push(lit);
+    }
     // Rebuilds a full-size picture from several smaller, slightly shifted ones
-    const smooth = taau(beauty.getTextureNode(), depth, pre.getTextureNode('velocity'), camera) as N;
+    const smooth = taau(lit, depth, pre.getTextureNode('velocity'), camera) as N;
     smooth.currentFrameWeight = this.renew;
     this.onDepth?.(depth);
     const top = T.pass(this.overlay, camera), over = top.getTextureNode();
@@ -128,13 +140,20 @@ export class Pipeline {
       rgb.assign(rgb.mul(o.a.oneMinus()).add(o.rgb));
       // Grade: cool shadows, warm highlights
       const t = T.smoothstep(0.02, 0.9, l);
-      rgb.mulAssign(T.mix(T.vec3(0.95, 1.0, 1.075), T.vec3(1.035, 1.0, 0.955), t));
+      if (LOOK.cel) rgb.mulAssign(T.mix(T.vec3(0.97, 1.0, 1.05), T.vec3(1.02, 1.0, 0.97), t));
+      else rgb.mulAssign(T.mix(T.vec3(0.95, 1.0, 1.075), T.vec3(1.035, 1.0, 0.955), t));
       // A little more contrast and colour than the tone curve gives by itself
       rgb.assign(rgb.max(0).div(0.18).pow(1.13).mul(0.18));
       rgb.assign(T.mix(T.vec3(rgb.dot(T.vec3(0.2126, 0.7152, 0.0722))), rgb, 1.12).max(0));
-      const grain = T.fract(T.sin(T.screenCoordinate.xy.add(U.time.mul(61).fract().mul(97)).dot(T.vec2(12.9898, 78.233))).mul(43758.5453)).sub(0.5);
-      rgb.mulAssign(grain.mul(0.045).add(1));
-      rgb.mulAssign(T.smoothstep(0.35, 0.95, r).mul(0.38).oneMinus());
+      if (LOOK.cel) {
+        // Close to a lamp, colours hold their hue instead of bleaching to pink. Flames still burn white.
+        const peak = T.max(rgb.r, rgb.g, rgb.b).mul(T.toneMappingExposure).max(1e-4).toVar(), above = peak.sub(0.7).max(0);
+        rgb.mulAssign(T.mix(T.min(peak, above.mul(0.3).div(above.add(0.3)).add(0.7)).div(peak), 1, T.smoothstep(24, 60, peak)));
+      } else {
+        const grain = T.fract(T.sin(T.screenCoordinate.xy.add(U.time.mul(61).fract().mul(97)).dot(T.vec2(12.9898, 78.233))).mul(43758.5453)).sub(0.5);
+        rgb.mulAssign(grain.mul(0.045).add(1));
+      }
+      rgb.mulAssign(T.smoothstep(0.35, 0.95, r).mul(LOOK.cel ? 0.14 : 0.38).oneMinus());
       return T.vec4(rgb.mul(SCREEN.fade.oneMinus()), 1);
     })();
     const glow = bloom(smooth, 0.12, 0.45, 3.2);

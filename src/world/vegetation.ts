@@ -1,7 +1,8 @@
 import * as THREE from 'three/webgpu';
-import { T } from '../gfx/tsl';
+import { T, type N } from '../gfx/tsl';
 import { U } from '../gfx/world-uniforms';
-import { applyWet } from '../gfx/materials';
+import { applyWet, DRY } from '../gfx/materials';
+import { LOOK, PALETTE, PLANT, rgb } from '../gfx/cel';
 import { parts } from '../gfx/assets';
 import { bakeBillboards, billboardGeometry, billboardMaterial, firGeometry, leafMaterial, SPECIES, woodMaterial } from './fir';
 import { clamp, fbm, lerp, rng, smooth } from './noise';
@@ -90,6 +91,7 @@ export class Vegetation {
     s.mesh.receiveShadow = true;
     // Grass and small plants skip the depth pre-pass: over half of all triangles, for a difference nobody can see
     if (o.detail) s.mesh.layers.set(1);
+    if (o.detail && LOOK.cel) material.mrtNode = PLANT();
     this.group.add(s.mesh);
     this.layers.push({ field, scatter: s, from: o.from ?? 0, to: o.to, keep: o.keep ?? 1, detail: !!o.detail, culled: !o.cast || !!o.low });
   }
@@ -113,13 +115,29 @@ export class Vegetation {
   }
 
   /** Loaded materials place themselves from the scatter data instead of the mesh transform. */
-  private scattered(src: THREE.Material, sway: 'none' | 'grass', o: { fade?: [number, number]; soft?: boolean; tone?: [number[], number[]]; ground?: boolean } = {}): THREE.NodeMaterial {
+  private scattered(src: THREE.Material, sway: 'none' | 'grass', o: { fade?: [number, number]; soft?: boolean; tone?: [number[], number[]]; ground?: boolean; wood?: boolean } = {}): THREE.NodeMaterial {
     const m = src.clone() as THREE.MeshStandardNodeMaterial;
     m.positionNode = placed(sway, o.fade);
     const std = src as THREE.MeshStandardNodeMaterial;
     if (o.tone) {
       const c = std.colorNode ? T.vec4(std.colorNode) : T.vec4(T.color(std.color), 1);
       m.colorNode = T.vec4(c.rgb.mul(T.mix(T.vec3(...o.tone[0]), T.vec3(...o.tone[1]), tint())), std.colorNode ? c.a : 1);
+    }
+    if (LOOK.cel) {
+      const n = turnedNormal(), alpha = std.colorNode ? T.vec4(std.colorNode).a : T.float(1);
+      if (o.soft) {
+        const up = T.varying(T.positionGeometry.y), tip = T.mix(rgb(PALETTE.blade[1]).mul(0.88), rgb(PALETTE.straw[1]).mul(0.86), T.smoothstep(0.6, 0.75, tint()));
+        m.colorNode = T.vec4(applyWet(T.mix(rgb(PALETTE.blade[0]), tip, T.smoothstep(0.1, 0.2, up)), T.float(1), 0.7).color, alpha);
+        m.normalNode = T.transformNormalToView(T.normalize(T.mix(n, T.vec3(0, 1, 0), 0.62))).normalize();
+        m.side = THREE.DoubleSide;
+      } else {
+        // Judged by the dry colour, or the light shapes would shrink as it rains
+        const l = (DRY.get(src) ?? T.color(std.color)).dot(T.vec3(0.3, 0.6, 0.1)), [low, high] = o.wood ? PALETTE.wood : PALETTE.stone;
+        const body = T.mix(rgb(low), rgb(high), T.smoothstep(0.1, 0.12, l));
+        m.colorNode = T.vec4(applyWet(o.wood ? body : T.mix(body, rgb(PALETTE.moss), T.smoothstep(0.8, 0.84, n.y)), T.float(1), 0.85).color, alpha);
+        m.normalNode = T.transformNormalToView(n).normalize();
+      }
+      return m;
     }
     if (o.soft) {
       const n = turnedNormal();
@@ -242,7 +260,7 @@ export class Vegetation {
     const stickMat = new Map<THREE.Material, THREE.NodeMaterial>();
     sticks.forEach((s, i) => {
       if (!twigs[i].length) return;
-      if (!stickMat.has(s.material)) stickMat.set(s.material, this.scattered(s.material, 'none', { fade: [24, 30], ground: true, tone: [[0.6, 0.55, 0.5], [0.9, 0.85, 0.8]] }));
+      if (!stickMat.has(s.material)) stickMat.set(s.material, this.scattered(s.material, 'none', { fade: [24, 30], ground: true, wood: true, tone: [[0.6, 0.55, 0.5], [0.9, 0.85, 0.8]] }));
       this.add(new Float32Array(twigs[i]), s.geometry, stickMat.get(s.material)!, 200, { to: 30, detail: true });
     });
 
@@ -260,8 +278,8 @@ export class Vegetation {
       }
       this.shade.push({ x, z, r: 1.6, k: 0.3 });
     }
-    logs.forEach((l, i) => { if (logList[i].length) this.add(new Float32Array(logList[i]), l.geometry, this.scattered(l.material, 'none', { ground: true, tone: [[0.55, 0.55, 0.5], [0.85, 0.85, 0.8]] }), 80, { to: 90, cast: true, low: true }); });
-    if (stumps.length) this.add(new Float32Array(stumps), stump[0].geometry, this.scattered(stump[0].material, 'none', { ground: true, tone: [[0.6, 0.62, 0.55], [0.85, 0.85, 0.8]] }), 60, { to: 90, cast: true, low: true });
+    logs.forEach((l, i) => { if (logList[i].length) this.add(new Float32Array(logList[i]), l.geometry, this.scattered(l.material, 'none', { ground: true, wood: true, tone: [[0.55, 0.55, 0.5], [0.85, 0.85, 0.8]] }), 80, { to: 90, cast: true, low: true }); });
+    if (stumps.length) this.add(new Float32Array(stumps), stump[0].geometry, this.scattered(stump[0].material, 'none', { ground: true, wood: true, tone: [[0.6, 0.62, 0.55], [0.85, 0.85, 0.8]] }), 60, { to: 90, cast: true, low: true });
   }
 
   /** Refills the plant lists when the viewer has moved or turned far enough. */
@@ -311,13 +329,15 @@ function tuftMaterial(fade: [number, number], after: [number, number] | null): T
   const m = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
   const t = T.uv().y, d = T.varying(T.distance(T.attribute('iA', 'vec4').xz, U.eye.xz));
   const green = T.mix(T.vec3(0.03, 0.045, 0.014), T.vec3(0.1, 0.13, 0.042), t), straw = T.mix(T.vec3(0.055, 0.047, 0.022), T.vec3(0.24, 0.195, 0.095), t);
-  const wet = applyWet(T.mix(green, straw, tint()).mul(T.uv().x), T.float(0.75), 0.7);
+  const step = T.smoothstep(0.35, 0.55, t), blade = (c: readonly (readonly number[])[]): N => T.mix(rgb(c[0]), rgb(c[1]), step);
+  const color = LOOK.cel ? T.mix(blade(PALETTE.blade), blade(PALETTE.straw), T.smoothstep(0.6, 0.75, tint())) : T.mix(green, straw, tint()).mul(T.uv().x);
+  const wet = applyWet(color, T.float(0.75), 0.7);
   m.colorNode = wet.color;
   m.roughnessNode = wet.rough;
   m.metalness = 0;
   m.positionNode = placed('grass', fade);
   m.normalNode = T.transformNormalToView(T.normalize(T.mix(turnedNormal(), T.vec3(0, 1, 0), 0.6))).normalize();
-  m.aoNode = t.mul(0.6).add(0.4).mul(canopyShade().mul(0.45).oneMinus());
+  if (!LOOK.cel) m.aoNode = t.mul(0.6).add(0.4).mul(canopyShade().mul(0.45).oneMinus());
   if (after) {
     m.maskNode = T.smoothstep(after[0], after[1], d).greaterThan(T.interleavedGradientNoise(T.screenCoordinate.xy.add(U.dither)));
     m.maskShadowNode = d.greaterThan((after[0] + after[1]) / 2);

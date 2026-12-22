@@ -3,14 +3,17 @@ import '@fontsource/b612/700.css';
 import '@fontsource/b612-mono/400.css';
 import '@fontsource/b612-mono/700.css';
 import './ui.css';
+import type { Look } from '../gfx/cel';
 
 export type Quality = 'low' | 'medium' | 'high';
-export interface Settings { sensitivity: number; volume: number; quality: Quality; fov: number; bob: boolean }
+export interface Settings { sensitivity: number; volume: number; quality: Quality; look: Look; fov: number; bob: boolean }
 export type Screen = 'loading' | 'title' | 'play' | 'pause' | 'won' | 'lost' | 'unsupported';
-export interface Actions { start(): void; resume(): void; restart(): void; title(): void; change(s: Settings): void }
+export interface Actions { start(): void; resume(): void; restart(): void; title(): void; change(s: Settings): void; look(chosen: Look): void }
 
 const KEY = 'last-light-station';
 const QUALITIES: readonly Quality[] = ['low', 'medium', 'high'];
+const LOOKS: readonly Look[] = ['realistic', 'cel'];
+const NAMES: Record<Quality | Look, string> = { low: 'Low', medium: 'Medium', high: 'High', realistic: 'Realistic', cel: 'Cel shaded' };
 const RANGE = { sensitivity: [0.2, 3, 1], volume: [0, 1, 0.8], fov: [55, 95, 68] } as const;
 const ENDINGS = { won: 'Message sent', lost: 'The cold got there first' } as const;
 const FADE = 350; // ms, matches the caption transition in ui.css
@@ -30,6 +33,7 @@ export function loadSettings(): Settings {
   return {
     sensitivity: num('sensitivity'), volume: num('volume'), fov: num('fov'),
     quality: QUALITIES.find(q => q === raw.quality) ?? 'high',
+    look: LOOKS.find(l => l === raw.look) ?? 'realistic',
     bob: typeof raw.bob === 'boolean' ? raw.bob : true,
   };
 }
@@ -60,6 +64,11 @@ export class UI {
   private readonly bar = el('div', 'scale');
   private readonly barText = el('p', 'load-text');
   private readonly form: HTMLElement;
+  /** The look on screen now. Another one only appears after a reload. */
+  private readonly look: Look;
+  private picked: Look;
+  private readonly lookText = el('p');
+  private readonly lookReload = button('Reload now', '', () => location.reload());
   private readonly titleKeys: HTMLElement;
   private readonly titleSide = el('div', 'side');
   private readonly titleToggle: HTMLButtonElement;
@@ -99,9 +108,10 @@ export class UI {
   // One caption step at a time. It is held while the game is not on screen, so no radio line is lost in the pause menu.
   private step: { run: () => void; left: number; since: number; timer: number } | null = null;
 
-  constructor(root: HTMLElement, settings: Settings, on: Actions) {
+  constructor(root: HTMLElement, settings: Settings, look: Look, on: Actions) {
     this.on = on;
     this.settings = { ...settings };
+    this.look = this.picked = look;
 
     // Loading
     this.bar.append(el('i'));
@@ -196,6 +206,7 @@ export class UI {
     const active = screen === 'won' || screen === 'lost' ? 'end' : screen;
     if (screen === 'won' || screen === 'lost') this.endHead.textContent = ENDINGS[screen];
     if (screen === 'pause') this.pauseSide.append(this.form);
+    this.noteLook();
     this.titleSettings(false);
     this.ask(null);
     for (const [name, s] of Object.entries(this.screens)) s.hidden = name !== active;
@@ -378,6 +389,12 @@ export class UI {
     return list;
   }
 
+  /** Every surface is made for one look, so a new one needs the page loaded again. */
+  private noteLook(): void {
+    const same = this.lookReload.hidden = this.picked === this.look;
+    this.lookText.textContent = same ? '' : `${NAMES[this.picked]} appears after a reload.${this.screen === 'pause' ? ' That ends this run.' : ''}`;
+  }
+
   private buildSettings(): HTMLElement {
     const s = this.settings;
     const save = () => {
@@ -406,16 +423,23 @@ export class UI {
       return el('div', 'field', label, out, el('div', 'range', input));
     };
 
-    const choice = el('div', 'choice');
-    for (const q of QUALITIES) {
-      const input = el('input');
-      input.type = 'radio';
-      input.name = 'ui-quality';
-      input.value = q;
-      input.checked = s.quality === q;
-      input.addEventListener('change', () => { if (input.checked) { s.quality = q; save(); } });
-      choice.append(el('label', '', input, el('span', '', q[0].toUpperCase() + q.slice(1))));
-    }
+    const choice = <V extends Quality | Look>(k: 'quality' | 'look', values: readonly V[], now: V, pick: (v: V) => void) => {
+      const row = el('div', 'choice');
+      for (const v of values) {
+        const input = el('input');
+        input.type = 'radio';
+        input.name = `ui-${k}`;
+        input.value = v;
+        input.checked = now === v;
+        input.addEventListener('change', () => { if (input.checked) pick(v); });
+        row.append(el('label', '', input, el('span', '', NAMES[v])));
+      }
+      return row;
+    };
+    // Always present, so that screen readers notice when it fills
+    this.lookText.id = 'ui-look-note';
+    this.lookText.setAttribute('aria-live', 'polite');
+    this.lookReload.setAttribute('aria-describedby', this.lookText.id);
 
     const bob = el('input', 'switch'), bobOut = el('span', 'state', s.bob ? 'On' : 'Off'), bobLabel = el('label', '', 'Head movement');
     bob.id = 'ui-bob';
@@ -430,8 +454,10 @@ export class UI {
       slider('sensitivity', 'Mouse sensitivity', 0.05, v => v.toFixed(2)),
       slider('volume', 'Volume', 0.01, v => `${Math.round(v * 100)}%`),
       slider('fov', 'Field of view', 1, v => `${Math.round(v)}\u00b0`),
-      el('fieldset', 'field', el('legend', '', 'Quality'), choice),
-      el('div', 'field', bobLabel, el('div', 'toggle', bob, bobOut)));
+      el('fieldset', 'field', el('legend', '', 'Quality'), choice('quality', QUALITIES, s.quality, v => { s.quality = v; save(); })),
+      el('div', 'field', bobLabel, el('div', 'toggle', bob, bobOut)),
+      el('fieldset', 'field', el('legend', '', 'Look'), choice('look', LOOKS, this.look, v => { this.picked = s.look = v; save(); this.on.look(v); this.noteLook(); }),
+        el('div', 'note-row', this.lookText, this.lookReload)));
   }
 }
 
