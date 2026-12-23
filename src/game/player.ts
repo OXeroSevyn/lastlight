@@ -60,6 +60,7 @@ export class Player {
   private readonly boom = new THREE.Vector3();
   private distance = 0;
   yaw = 0;
+  bodyYaw = 0;
   pitch = 0;
   /** 0 rested, 1 out of breath. */
   exertion = 0;
@@ -93,7 +94,7 @@ export class Player {
     this.now.x = x; this.now.y = y; this.now.z = z;
     this.prev.set(x, y, z); this.feet.set(x, y, z);
     this.vx = this.vz = this.vy = this.acc = this.stride = this.lastFoot = this.dip = this.exertion = this.air = this.bobAmount = this.speed = 0;
-    this.smoothY = y; this.yaw = yaw; this.pitch = 0; this.low = false; this.eyeH = 1.62;
+    this.smoothY = y; this.bodyYaw = this.yaw = yaw; this.pitch = 0; this.low = false; this.eyeH = 1.62;
     this.apply();
   }
 
@@ -116,6 +117,12 @@ export class Player {
     const f = frozen ? 0 : Number(input.has('KeyW', 'ArrowUp')) - Number(input.has('KeyS', 'ArrowDown'));
     const s = frozen ? 0 : Number(input.has('KeyD', 'ArrowRight')) - Number(input.has('KeyA', 'ArrowLeft'));
     const len = Math.hypot(f, s) || 1, running = input.has('ShiftLeft', 'ShiftRight') && f > 0 && !this.low && this.exertion < 0.98;
+    // Orbit at rest and turn along the shortest arc when movement resumes.
+    if (!this.shoulder) this.bodyYaw = this.yaw;
+    else if (f || s) {
+      const delta = this.yaw - this.bodyYaw;
+      this.bodyYaw += Math.atan2(Math.sin(delta), Math.cos(delta)) * (1 - Math.exp(-dt * 12));
+    }
     this.sprinting = running;
     this.backwards = f < 0;
     const ground = this.surface(), wade = ground === 'water' ? 0.55 : 1;
@@ -159,7 +166,8 @@ export class Player {
     this.apply();
     this.third = false;
     if (this.shoulder) {
-      const boom = this.boom.set(-.56,.08,1.72).applyQuaternion(this.camera.quaternion);
+      const rear = .5 + .5 * Math.cos(this.yaw - this.bodyYaw);
+      const boom = this.boom.set(.10 + .42 * rear,-.20 + .11 * rear,1.28 + .54 * rear).applyQuaternion(this.camera.quaternion);
       const length = boom.length();
       const limit = this.physics.cameraDistance(this.eye,boom.normalize(),length);
       this.distance = Math.min(limit,this.distance+dt*5);

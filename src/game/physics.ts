@@ -1,7 +1,7 @@
 import type * as Rapier from '@dimforge/rapier3d-compat';
 import type { BoxBody } from '../world/builder';
 import type { RockBody, TreeBody } from '../world/vegetation';
-import { height, physicsGrid, PLAY } from '../world/layout';
+import { height, physicsGrid, PLAY, streamDistance, waterHeight } from '../world/layout';
 
 type R = typeof Rapier;
 export const RADIUS = 0.3, STAND = 0.55, CROUCH = 0.22;
@@ -112,6 +112,16 @@ export class Physics {
     this.world.step();
     out.x = t.x + m.x; out.y = y - this.lift; out.z = t.z + m.z;
     return Math.hypot(m.x, m.z);
+  }
+
+  // Find a reachable support surface on terrain, floors, bridges or furniture.
+  dropHeight(eye: Rapier.Vector, x:number, z:number): number | null {
+    const ray = new this.r.Ray({x,y:eye.y,z},{x:0,y:-1,z:0});
+    const hit = this.world.castRayAndGetNormal(ray,2.08,true,undefined,undefined,this.capsule);
+    if (!hit || hit.normal.y < .78 || hit.timeOfImpact < .55) return null;
+    const y = eye.y-hit.timeOfImpact;
+    if (streamDistance(x,z)<3.4 && y<waterHeight(x,z)) return null;
+    return this.clear(eye.x,eye.y,eye.z,x,y+.10,z) ? y : null;
   }
 
   cameraDistance(a: Rapier.Vector, dir: Rapier.Vector, distance:number):number {

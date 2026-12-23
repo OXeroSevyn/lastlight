@@ -234,3 +234,31 @@
 @media (prefers-reduced-motion: reduce) {
   .ui *, .ui ::before, .ui ::after { transition: none !important; }
 }
+
+/* Letterbox and subtitles stay independent of the gameplay HUD. */
+.ui .intro {
+  --bar: clamp(28px, 9vh, 120px);
+  overflow: hidden;
+  background: linear-gradient(#080908 var(--bar), transparent var(--bar), transparent 60%, #060706a6 calc(100% - var(--bar)), #080908 calc(100% - var(--bar)));
+  color: #fff8e8;
+}
+.ui .curtain { position:absolute; inset:0; background:#080908; }
+.ui .story-label {
+  position:absolute; top:calc(var(--bar) + 4vh); left:5vw;
+  font: 700 clamp(11px, 1.45vmin, 16px) "B612 Mono", monospace;
+  letter-spacing:.21em; text-transform:uppercase; text-shadow:0 1px 5px #000;
+  padding:.55em 1em; background:#101213a8; border-left:2px solid #e6b774;
+}
+.ui .story-line {
+  position:absolute; bottom:calc(var(--bar) + 3.6vh); left:50%; transform:translateX(-50%);
+  font: 400 clamp(17px, 3.1vmin, 32px)/1.35 Georgia, serif;
+  text-align:center; text-wrap:balance; width:min(90%,46em);
+  text-shadow:0 1px 4px #000,0 2px 12px #000;
+}
+.ui button.skip-intro {
+  position:absolute; bottom:calc(var(--bar) / 2); right:3vw; transform:translateY(50%);
+  background:transparent; color:#eee5d5; box-shadow:none; border:0; border-radius:2px;
+  font:400 clamp(12px,1.7vmin,17px) B612,sans-serif; padding:.38em .6em;
+}
+.ui button.skip-intro::after { content:'  ››'; color:#e6b774; }
+.ui button.skip-intro:hover, .ui button.skip-intro:focus-visible { background:#302e29; outline:1px solid #bda884; }

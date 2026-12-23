@@ -1,12 +1,17 @@
 import * as THREE from 'three/webgpu';
-import { Technician } from './technician';
+import { Technician, type Item } from './technician';
 import { T } from '../gfx/tsl';
 import { model } from '../gfx/assets';
 import { U } from '../gfx/world-uniforms';
 import { LAMP, BREATH, buildBreath } from '../world/weather';
 import type { Player } from './player';
 
-type Item = 'fuse' | 'can' | 'coil';
+// Contact points in the original prop meshes, before scale and rotation.
+const contact = {
+  can: new THREE.Vector3(.026,.442,-.004),
+  coil: new THREE.Vector3(0,0,-.155),
+  fuse: new THREE.Vector3(),
+};
 
 /** What the player carries: the lantern on the left, a part on the right. Both trail behind the view a little. */
 export class Hands {
@@ -22,6 +27,8 @@ export class Hands {
   private readonly chimney = new THREE.MeshBasicNodeMaterial({transparent:true, depthWrite:false, fog:false});
   private readonly flame: THREE.Mesh;
   private readonly carried: Record<Item, THREE.Object3D>;
+  private readonly target = new THREE.Vector3();
+  private readonly offset = new THREE.Vector3();
   private current: Item | null = null;
   private raise = 0;
   private lit = 0;
@@ -53,18 +60,19 @@ export class Hands {
     this.spot.position.set(-0.24, -0.12, -0.5);
     this.spot.target.position.set(-0.05, -0.55, -6);
     this.rig.add(this.lamp, this.spot, this.spot.target);
-    const pose: Record<Item, [number, number, number, number, number]> = { fuse: [0.21, -0.19, -0.42, 0.5, 1], can: [0.36, -0.62, -0.62, 1.35, 0.95], coil: [0.32, -0.36, -0.58, 0.4, 0.9] };
     this.carried = {} as Record<Item, THREE.Object3D>;
     for (const k of ['fuse', 'can', 'coil'] as const) {
-      const o = source[k].clone(true), [x, y, z, ry, s] = pose[k];
+      const o = source[k].clone(true);
       o.traverse((c) => { c.castShadow = false; });
-      o.position.set(x, y, z); o.rotation.set(k === 'coil' ? 1.1 : k === 'fuse' ? 0.4 : 0, ry, k === 'fuse' ? 0.6 : 0); o.scale.multiplyScalar(s);
-      o.userData.y = y; o.userData.x = x; o.visible = false;
+      o.rotation.set(k === 'coil' ? Math.PI/2 : 0, 0, k === 'fuse' ? Math.PI/2 : 0);
+      o.scale.multiplyScalar(k === 'coil' ? .9 : k === 'can' ? .95 : 1);
+      o.visible = false;
       this.rig.add(o); this.carried[k] = o;
     }
     scene.add(this.rig);
   }
 
+  get heldItem() { return this.current; }
   show(item: Item): void { if (this.current) this.carried[this.current].visible = false; this.current = item; this.carried[item].visible = true; this.itemUp = 0; }
   hide(item: Item): void { this.carried[item].visible = false; if (this.current === item) this.current = null; }
   reset(): void { this.lantern = false; this.raise = this.lit = 0; for (const k of ['fuse', 'can', 'coil'] as const) this.carried[k].visible = false; this.current = null; this.rig.quaternion.copy(this.camera.quaternion); }
@@ -72,26 +80,39 @@ export class Hands {
   update(dt: number, player: Player, active:boolean): void {
     const t = U.time.value, a = player.sway;
     this.rig.position.copy(active ? player.eye : this.camera.position);
-    if (this.rig.quaternion.angleTo(this.camera.quaternion) > 0.5) this.rig.quaternion.slerp(this.camera.quaternion, 0.6);
-    this.rig.quaternion.slerp(this.camera.quaternion, 1 - Math.exp(-dt * 15));
+    if (active && player.third) this.rig.rotation.set(0,player.bodyYaw,0);
+    else {
+      if (this.rig.quaternion.angleTo(this.camera.quaternion) > 0.5) this.rig.quaternion.slerp(this.camera.quaternion, 0.6);
+      this.rig.quaternion.slerp(this.camera.quaternion, 1 - Math.exp(-dt * 15));
+    }
     this.raise += ((this.lantern ? 1 : 0) - this.raise) * (1 - Math.exp(-dt * 6));
     this.lit += ((this.lantern && this.raise > 0.4 ? 1 : 0) - this.lit) * (1 - Math.exp(-dt * 5));
     const flick = 0.93 + Math.sin(t * 12.7) * 0.035 + Math.sin(t * 7.3 + 1) * 0.035;
     this.lamp.visible = this.raise > 0.01;
     // On a narrow screen both hands move in, so they stay in the picture
     const half = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * this.camera.aspect;
-    this.lamp.position.set(-Math.min(0.34, half * 0.42) + Math.sin(player.phase) * 0.012 * a, -0.065 - (1 - this.raise) * 0.5 + Math.sin(player.phase * 2) * 0.009 * a, -0.81);
-    this.lamp.rotation.set(Math.sin(player.phase * 2) * 0.05 * a, 0.12, Math.sin(player.phase) * 0.09 * a + Math.sin(t * 1.3) * 0.012);
+    this.lamp.position.set(-Math.min(0.34, half * 0.42) + Math.sin(player.phase) * 0.012 * a, -0.18 - (1 - this.raise) * 0.5 + Math.sin(player.phase * 2) * 0.009 * a, -0.81);
+    this.lamp.rotation.set(Math.sin(player.phase * 2) * 0.05 * a, player.third ? .43 : -.09, Math.sin(player.phase) * 0.09 * a + Math.sin(t * 1.3) * 0.012);
     const breath = Math.sin(BREATH.age.value*Math.PI*2);
     this.lamp.position.y += breath*.007*(1+player.exertion);
-    this.actor.update(dt,player,player.third,active,this.raise,this.rig,this.lamp,!!this.current);
+    this.itemUp += (1 - this.itemUp) * (1 - Math.exp(-dt * 6));
+    const depth = this.current === 'fuse' ? .46 : .64;
+    const handY = this.current==='can' ? -.315 : this.current==='fuse' ? -.145 : -.21;
+    this.target.set(Math.min(.30, half*.62*depth), handY-(1-this.itemUp)*.4 + Math.sin(player.phase*2+.5)*.011*a, -depth);
+    this.actor.update(dt,player,player.third,active,this.raise,this.rig,this.lamp,this.current,this.target);
+    if (this.current) {
+      const o = this.carried[this.current];
+      if(this.current==='can') o.rotation.y = player.third && !player.crouched ? Math.PI/2 : 0;
+      this.offset.copy(contact[this.current]).multiply(o.scale).applyQuaternion(o.quaternion);
+      o.position.copy(this.target).sub(this.offset);
+    }
     BREATH.third.value = active && player.third ? 1 : 0;
     this.puff.visible = !!BREATH.third.value;
     if(this.puff.visible) {
       this.actor.mouth.getWorldPosition(this.puff.position);
       const grow = Math.pow(BREATH.age.value,.65), distance = .06+grow*.55;
-      this.puff.position.x -= Math.sin(player.yaw)*distance;
-      this.puff.position.z -= Math.cos(player.yaw)*distance;
+      this.puff.position.x -= Math.sin(player.bodyYaw)*distance;
+      this.puff.position.z -= Math.cos(player.bodyYaw)*distance;
       this.puff.position.y += grow*.14;
       this.puff.scale.setScalar(.055+grow*.29);
       this.puff.quaternion.copy(this.camera.quaternion);
@@ -108,11 +129,5 @@ export class Hands {
     LAMP.value = this.lit;
     // The lamp's shadow is redrawn every other frame, and not at all while it is out
     this.spot.shadow.needsUpdate = this.lit > 0.02 && (this.frame++ & 1) === 1;
-    this.itemUp += (1 - this.itemUp) * (1 - Math.exp(-dt * 6));
-    if (this.current) {
-      const o = this.carried[this.current];
-      o.position.x = Math.min(o.userData.x as number, half * 0.62 * -o.position.z);
-      o.position.y = (o.userData.y as number) - (1 - this.itemUp) * 0.4 + Math.sin(player.phase * 2 + 0.5) * 0.011 * a;
-    }
   }
 }

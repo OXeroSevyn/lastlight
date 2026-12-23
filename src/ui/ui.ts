@@ -7,8 +7,8 @@ import type { Look } from '../gfx/cel';
 
 export type Quality = 'low' | 'medium' | 'high';
 export interface Settings { sensitivity: number; volume: number; quality: Quality; look: Look; fov: number; bob: boolean }
-export type Screen = 'loading' | 'title' | 'play' | 'pause' | 'won' | 'lost' | 'unsupported';
-export interface Actions { start(): void; resume(): void; restart(): void; title(): void; change(s: Settings): void; look(chosen: Look): void }
+export type Screen = 'intro' | 'loading' | 'title' | 'play' | 'pause' | 'won' | 'lost' | 'unsupported';
+export interface Actions { skip(): void; start(): void; resume(): void; restart(): void; title(): void; change(s: Settings): void; look(chosen: Look): void }
 
 const KEY = 'last-light-station';
 const QUALITIES: readonly Quality[] = ['low', 'medium', 'high'];
@@ -69,6 +69,9 @@ export class UI {
   private picked: Look;
   private readonly lookText = el('p');
   private readonly lookReload = button('Reload now', '', () => location.reload());
+  private readonly storyLine = el('p','story-line');
+  private readonly storyLabel = el('p','story-label');
+  private readonly curtain = el('div','curtain');
   private readonly titleKeys: HTMLElement;
   private readonly titleSide = el('div', 'side');
   private readonly titleToggle: HTMLButtonElement;
@@ -177,7 +180,10 @@ export class UI {
     this.carryEl.hidden = true;
     const play = el('div', 'hud', this.dotEl, this.promptEl, this.carryEl, el('div', 'low', this.captionEl, this.heat));
 
-    this.screens = { loading, title, play, pause, end, unsupported };
+    const skip = button('Skip intro', 'skip-intro', on.skip);
+    const intro = el('section','intro',this.curtain,this.storyLabel,this.storyLine,skip);
+    this.storyLine.setAttribute('aria-live','polite');
+    this.screens = { intro, loading, title, play, pause, end, unsupported };
     for (const s of [loading, title, pause, end, unsupported]) s.tabIndex = -1;
     for (const s of [pause, end, unsupported]) {
       const head = s.querySelector('h1')!;
@@ -185,7 +191,7 @@ export class UI {
       head.id = `ui-${s === pause ? 'pause' : s === end ? 'end' : 'unsupported'}`;
       s.setAttribute('aria-labelledby', head.id);
     }
-    this.main = { loading, title: start, pause: resume, won: again, lost: again, unsupported: reload };
+    this.main = { intro: skip, loading, title: start, pause: resume, won: again, lost: again, unsupported: reload };
 
     this.frost.width = 960;
     this.frost.height = 540;
@@ -223,6 +229,16 @@ export class UI {
       this.hold();
       this.main[screen]?.focus();
     }
+  }
+
+  story(label:string, line:string):void {
+    this.storyLabel.textContent = label;
+    this.storyLine.textContent = line;
+  }
+
+  storyFade(black:number, ink:number):void {
+    this.curtain.style.opacity = String(black);
+    this.storyLine.style.opacity = this.storyLabel.style.opacity = String(ink);
   }
 
   loading(share: number, text: string): void {
@@ -285,9 +301,9 @@ export class UI {
     this.heat.setAttribute('aria-valuenow', `${Math.round(heat * 100)}`);
   }
 
-  carrying(items: string[]): void {
+  carrying(items: string[], held = ''): void {
     this.carryEl.hidden = !items.length;
-    this.carryEl.textContent = `Carrying ${items.join(', ')}`;
+    this.carryEl.textContent = `Carrying ${items.join(', ')}` + (held ? `  ·  [Q] Drop${items.length > 1 ? ' '+held : ''}` : '');
   }
 
   end(kind: 'won' | 'lost', lines: string[]): void {
@@ -384,8 +400,8 @@ export class UI {
   private buildKeys(): HTMLElement {
     const list = el('ul', 'keys');
     list.ariaLabel = 'Controls';
-    for (const [key, what] of [['WASD', 'Move'], ['Mouse', 'Look'], ['Shift', 'Run'], ['Space', 'Jump'],
-      ['C', 'Crouch'], ['E', 'Use'], ['F', 'Lantern'], ['V', 'Switch view'], ['Esc', 'Pause']]) list.append(el('li', '', el('kbd', '', key), what));
+    for (const [key, what] of [['WASD', 'Move'], ['Mouse', 'Look / orbit at rest'], ['Shift', 'Run'], ['Space', 'Jump'],
+      ['C', 'Crouch'], ['E', 'Use'], ['Q', 'Grab / drop'], ['F', 'Lantern'], ['V', 'Switch view'], ['Esc', 'Pause']]) list.append(el('li', '', el('kbd', '', key), what));
     return list;
   }
 

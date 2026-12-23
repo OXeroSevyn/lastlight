@@ -13,9 +13,10 @@ import { Hands } from './hands';
 import type { Physics } from './physics';
 import type { Input, Player } from './player';
 
-type Mode = 'title' | 'play' | 'pause' | 'won' | 'lost';
+type Mode = 'intro' | 'title' | 'play' | 'pause' | 'won' | 'lost';
 type Item = 'fuse' | 'can' | 'coil';
 interface Use {
+  item?: Item;
   at: THREE.Vector3;
   reach?: number;
   /** What the prompt says, or null when there is nothing to do here. */
@@ -75,6 +76,7 @@ export class Game {
   private readonly auxLight = new THREE.PointLight(0xffffff, 0, 11, 2);
   private readonly listening: Listening;
   private readonly tmp = new THREE.Vector3();
+  private readonly homes = new Map<Item, {position:THREE.Vector3; rotation:THREE.Euler}>();
   private readonly look = new THREE.Vector3();
 
   constructor(private readonly w: World) {
@@ -88,6 +90,9 @@ export class Game {
       stream: { x: 0, y: 0, z: 0 }, generator: { x: s.B.cap.x, y: s.B.cap.y, z: s.B.cap.z, level: 0 },
       relays: [s.A, s.B, s.C].map((r) => ({ x: r.work.x, y: r.work.y, z: r.work.z, level: 0 })), crank: 0, crankAt: s.C.crank.position,
     };
+    for (const item of Object.keys(this.items) as Item[]) {
+      this.homes.set(item,{position:s[item].position.clone(),rotation:s[item].rotation.clone()});
+    }
     this.uses = this.makeUses();
     w.player.onStep = (surface, loud) => w.sound.step(surface, loud, U.wet.value);
     w.player.onLand = () => w.sound.play('land');
@@ -101,13 +106,6 @@ export class Game {
   private makeUses(): Use[] {
     const { cabin: c, sites: s, ui, sound } = this.w;
     const say = (text: string, seconds = 5) => ui.caption(null, text, seconds, true);
-    const take = (item: Item) => {
-      this.items[item] = 'held';
-      s[item].visible = false;
-      sound.play('pickup');
-      this.hands.show(item);
-      this.carry();
-    };
     const drink = (o: THREE.Object3D): Use => ({
       at: o.position.clone().add(new THREE.Vector3(0, 0.15, 0)),
       text: () => (this.drunk.has(o) || this.warmth > 0.92 ? null : 'Drink from the flask'), hold: 1.6,
@@ -130,10 +128,10 @@ export class Game {
       { at: s.fire.at, reach: 2.4, text: () => (this.camp < 0.25 ? 'Light the fire' : null), hold: 1.6, start: () => sound.play('match', s.fire.at), act: () => { this.camp = 1; } },
       drink(c.thermos), ...s.thermos.map((t) => drink(t.mesh)),
 
-      { at: s.fuse.position, text: () => (this.items.fuse === 'world' ? 'Take the fuse' : null), act: () => take('fuse') },
-      { at: s.can.position.clone().add(new THREE.Vector3(0, 0.3, 0)), text: () => (this.items.can === 'world' ? 'Take the fuel can' : null), act: () => take('can') },
+      { item: 'fuse', at: s.fuse.position, text: () => (this.items.fuse === 'world' ? 'Take the fuse' : null), act: () => this.take('fuse') },
+      { item: 'can', at: s.can.position.clone().add(new THREE.Vector3(0, 0.3, 0)), text: () => (this.items.can === 'world' ? 'Take the fuel can' : null), act: () => this.take('can') },
       { at: s.crateAt, text: () => (this.lidWanted ? null : 'Open the crate'), act: () => { this.lidWanted = 1; sound.play('lid', s.crateAt); } },
-      { at: s.coil.position, text: () => (this.lidWanted && this.items.coil === 'world' ? 'Take the cable' : null), act: () => take('coil') },
+      { item: 'coil', at: s.coil.position, text: () => (this.lidWanted && this.items.coil === 'world' ? 'Take the cable' : null), act: () => this.take('coil') },
 
       { at: s.A.slot, text: () => (this.relay.A > 0 ? null : this.items.fuse === 'held' ? 'Seat the fuse' : 'Check the fuse'), hold: 0.7, act: () => {
         if (this.items.fuse !== 'held') { say('Burnt through. There should be a spare in the tool shed, south of the station.', 6); return; }
@@ -168,8 +166,49 @@ export class Game {
     return this.items.coil === 'held' ? 'Take the cable up to relay C on the ridge.' : C ? 'Relay C is wired. Crank it up to fifty hertz and hold it there.' : 'Relay C needs its cable. The spool is at the north cache, on the way up.';
   }
 
+  take(item: Item, preview = false): void {
+    if (this.items[item] !== 'world') return;
+    this.items[item] = 'held';
+    this.w.sites[item].visible = false;
+    if (preview && item==='coil') this.lidWanted = 1;
+    if (!preview) this.w.sound.play('pickup');
+    this.hands.show(item);
+    this.carry();
+  }
+
+  private syncPickup(item: Item): void {
+    const use = this.uses.find(u=>u.item===item)!;
+    use.at.copy(this.w.sites[item].position);
+    if (item==='can') use.at.y += .3;
+  }
+
+  private drop(item:Item): void {
+    const {player,physics,sites,ui} = this.w;
+    const prop = sites[item];
+    // Prefer the ground in front of the player, then try either side in tight spaces.
+    for (const angle of [0,.62,-.62,1.2,-1.2]) {
+      const yaw = player.yaw + angle;
+      const x = player.feet.x - Math.sin(yaw)*1.05, z = player.feet.z - Math.cos(yaw)*1.05;
+      const y = physics.dropHeight(player.eye,x,z);
+      if (y===null || Math.abs(y-player.feet.y)>.99) continue;
+      const point = new THREE.Vector3(x,y+({can:.01,coil:.03,fuse:.035})[item],z);
+      if ([...this.homes.keys()].some(k=>this.items[k]==='world' && sites[k].position.distanceTo(point)<.42)) continue;
+      prop.position.copy(point);
+      prop.rotation.set(0,player.yaw,item==='fuse'?Math.PI/2:0,'YXZ');
+      prop.visible = true;
+      this.syncPickup(item);
+      this.items[item] = 'world';
+      this.hands.hide(item);
+      const next = [...this.homes.keys()].find(k=>this.items[k]==='held');
+      if (next) this.hands.show(next);
+      this.carry();
+      return;
+    }
+    ui.caption(null,'Find a clear, dry spot to drop it.',2,true);
+  }
+
   private use(item: Item): void { this.items[item] = 'used'; this.hands.hide(item); const left = (Object.keys(this.items) as Item[]).find((k) => this.items[k] === 'held'); if (left) this.hands.show(left); this.carry(); }
-  private carry(): void { this.w.ui.carrying((Object.keys(this.items) as Item[]).filter((k) => this.items[k] === 'held').map((k) => NAMES[k])); }
+  private carry(): void { this.w.ui.carrying((Object.keys(this.items) as Item[]).filter((k) => this.items[k] === 'held').map((k) => NAMES[k]), this.hands.heldItem ? NAMES[this.hands.heldItem] : ''); }
   private paint(r: Relay, on: boolean): void {
     for (const m of [r.lamp, r.panel]) { m.emissive.copy(on ? GREEN : RED); m.color.setHex(on ? 0x062010 : 0x220806); }
     const i = [this.w.sites.A, this.w.sites.B, this.w.sites.C].indexOf(r as never);
@@ -182,7 +221,12 @@ export class Game {
     const { cabin: c, sites: s, player, physics, atmosphere, ui, sound } = this.w;
     this.warmth = 1; this.time = 0; this.relay.A = this.relay.B = this.relay.C = 0;
     this.items.fuse = this.items.can = this.items.coil = 'world';
-    s.fuse.visible = s.can.visible = s.coil.visible = true;
+    for (const [item,home] of this.homes) {
+      s[item].position.copy(home.position);
+      s[item].rotation.copy(home.rotation);
+      s[item].visible = true;
+      this.syncPickup(item);
+    }
     s.A.fuse.visible = s.C.cable.visible = false;
     this.doorOpen = false; this.doorAngle = 0; this.lidOpen = this.lidWanted = 0;
     this.stove = 0.55; this.camp = 0; this.hz = this.tuned = this.crankTurn = this.cranking = 0;
@@ -228,7 +272,7 @@ export class Game {
     const { player, input, ui, sound, camera, atmosphere, settings } = this.w;
     if (this.mode === 'pause') return;
     if (this.mode === 'title') this.titleView(dt);
-    else {
+    else if (this.mode !== 'intro') {
       const cold = smooth(0.42, 0.02, this.warmth), playing = this.mode === 'play';
       const burden = this.items.can === 'held' ? 0.82 : this.items.coil === 'held' ? 0.92 : 1;
       if (input.took('KeyF') && playing) { this.hands.lantern = !this.hands.lantern; sound.play('lantern'); }
@@ -244,7 +288,7 @@ export class Game {
     else SCREEN.fade.value = Math.max(0, SCREEN.fade.value - dt * 0.7);
 
     const l = this.listening, inside = this.inside();
-    l.eye = this.mode === 'title' ? camera.position : player.eye; l.yaw = camera.rotation.y; l.pitch = camera.rotation.x;
+    l.eye = this.mode === 'title' || this.mode === 'intro' ? camera.position : player.eye; l.yaw = camera.rotation.y; l.pitch = camera.rotation.x;
     l.wind = U.wind.value; l.rain = U.rain.value; l.indoors += ((inside ? (this.doorOpen ? 0.62 : 1) : 0) - l.indoors) * Math.min(1, dt * 3.5);
     l.cold = SCREEN.cold.value * (this.mode === 'lost' ? Math.max(0, 1 - this.end / 4) : 1); l.exertion = this.mode === 'play' ? player.exertion : 0;
     l.fires[0].level = this.stove; l.fires[1].level = this.camp; l.generator.level = this.engine; l.crank = this.cranking ? clamp(this.hz / 50, 0.15, 1.2) : 0;
@@ -264,7 +308,7 @@ export class Game {
   private adapt = 1;
 
   inside(): boolean {
-    const p = this.mode === 'title' ? this.w.camera.position : this.w.player.eye, f = this.w.cabin.floor;
+    const p = this.mode === 'title' || this.mode === 'intro' ? this.w.camera.position : this.w.player.eye, f = this.w.cabin.floor;
     return Math.abs(p.x) < 3 && Math.abs(p.z) < 2.6 && p.y > f && p.y < f + 4;
   }
 
@@ -280,14 +324,31 @@ export class Game {
     const { player, input, ui, physics, camera } = this.w;
     camera.getWorldDirection(this.look);
     let best: Use | null = null, score = 0;
+    let nearby: Use | null = null, nearest = Infinity;
     for (const u of this.uses) {
       const d = this.tmp.copy(u.at).sub(player.eye).length();
       if (d > (u.reach ?? 2.3) || u.text() === null) continue;
+      // Small dropped items are hard to aim at directly, especially over the shoulder.
+      if (u.item && d<nearest && Math.hypot(u.at.x-player.feet.x,u.at.z-player.feet.z)<1.45 &&
+          physics.clear(player.eye.x,player.eye.y,player.eye.z,u.at.x,u.at.y,u.at.z)) {
+        nearby = u;
+        nearest = d;
+      }
       if (player.third) this.tmp.copy(u.at).sub(camera.position);
       const c = this.tmp.dot(this.look) / Math.max(player.third ? this.tmp.length() : d, 0.05), v = c + (d < 0.7 ? 0.05 : 0);
       // Close things take up more of the view, so they need less careful aim
       if (c > lerp(0.86, 0.955, smooth(0.6, 2, d)) && v > score && physics.clear(player.eye.x, player.eye.y, player.eye.z, u.at.x, u.at.y, u.at.z)) { best = u; score = v; }
     }
+    const hand = this.hands.heldItem;
+    const grab = best?.item ? best : nearby;
+    if (input.took('KeyQ') && !this.held && !input.has('KeyE')) {
+      if (hand) this.drop(hand);
+      else grab?.act();
+      input.pressed.delete('KeyE');
+      ui.prompt(null);
+      return;
+    }
+    if (!best && !hand) best = nearby;
     if (best !== this.target && !(this.held > 0 && this.target && this.target.text() !== null && input.has('KeyE') && this.tmp.copy(this.target.at).distanceTo(player.eye) < 2.7)) { if (this.held > 0) this.target?.stop?.(); this.target = best; this.held = 0; this.spent = true; }
     const t = this.target, key = input.has('KeyE');
     if (!key) { if (this.held > 0) t?.stop?.(); this.held = 0; this.spent = false; }
@@ -306,7 +367,7 @@ export class Game {
       }
       ui.prompt('Hold E', text, this.held / need);
     } else {
-      ui.prompt('E', text);
+      ui.prompt(t.item && !hand ? 'Q / E' : 'E', text);
       if (input.took('KeyE')) { this.spent = true; t.act(); }
     }
     input.pressed.delete('KeyE');

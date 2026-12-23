@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { Sound } from './audio/audio';
-import { Game } from './game/game';
+import { Game, type World } from './game/game';
+import { Prologue } from './game/prologue';
 import { Physics } from './game/physics';
 import { Input, Player } from './game/player';
 import { loadAll } from './gfx/assets';
@@ -50,8 +51,34 @@ const pause = () => {
   if (!game || game.mode !== 'play') return;
   game.mode = 'pause'; input!.active = false; input!.release(); sound.suspend(); ui.show('pause');
 };
+let intro: Prologue | null = null;
+function startIntro():void {
+  if (!game || !input) return;
+  void sound.start();
+  input.active = false;
+  input.release();
+  game.reset();
+  game.mode = 'intro';
+  intro = new Prologue();
+  ui.storyFade(1,0);
+  ui.show('intro');
+}
+function enterCabin():void {
+  if (!intro || !game || !input) return;
+  intro = null;
+  input.dx = input.dy = 0;
+  applySettings();
+  game.begin();
+  play();
+}
+addEventListener('keydown',e=>{
+  if (intro && !e.repeat && (e.code==='Escape' || e.code==='Space')) {
+    e.preventDefault();
+    enterCabin();
+  }
+});
 const ui = new UI(root, settings, look, {
-  start: () => { void sound.start(); game?.begin(); play(); },
+  start: startIntro, skip: enterCabin,
   resume: () => { if (game) game.mode = 'play'; play(); },
   restart: () => { void sound.start(); game?.begin(); play(); },
   title: () => { if (!game) return; game.reset(); game.mode = 'title'; input!.active = false; sound.resume(); ui.show('title'); },
@@ -105,7 +132,8 @@ async function boot(): Promise<void> {
     p.overlay.add(buildRain({ x: 3.7, z0: -3.3, z1: 5.2, y: cabin.floor + 4.7 }, { depth, near: cam.near, far: cam.far }), buildBreath());
   };
   U.interiorAO.value = 0.42;
-  const g = (game = new Game({ camera: cam, scene, atmosphere, cabin, sites, physics, player, input, sound, ui, settings, calm: matchMedia('(prefers-reduced-motion: reduce)').matches }));
+  const world: World = { camera: cam, scene, atmosphere, cabin, sites, physics, player, input, sound, ui, settings, calm: matchMedia('(prefers-reduced-motion: reduce)').matches };
+  const g = (game = new Game(world));
   await g.hands.actor.load(scene);
   p.setQuality(settings.quality);
   vegetation.density = PRESETS[settings.quality].density;
@@ -155,11 +183,15 @@ async function boot(): Promise<void> {
     g.still = true;
   };
   const preview = query.get('view');
-  if (preview === 'shoulder' || preview === 'first') {
+  if (preview === 'intro') startIntro();
+  else if (preview === 'face' || preview === 'shoulder' || preview === 'hand' || preview === 'first') {
     g.mode = 'play';
     player.place(10, layout.height(10,14.5)+.04,14.5,.68);
     player.pitch = -.12;
-    player.shoulder = preview === 'shoulder';
+    if (preview === 'face') player.yaw += Math.PI;
+    const item = query.get('item');
+    if (item === 'can' || item === 'coil' || item === 'fuse') g.take(item,true);
+    player.shoulder = preview !== 'first';
     g.hands.lantern = true;
     g.weather(.32);
     input.active = true;
@@ -178,7 +210,15 @@ async function boot(): Promise<void> {
     timer.update();
     const dt = Math.min(timer.getDelta(), 0.1);
     last = now;
+    if (intro && intro.update(dt,world)) enterCabin();
     g.update(dt);
+    if (preview === 'hand' && player.third) {
+      cam.rotation.set(0, player.yaw, 0, 'YXZ');
+      cam.position.copy(player.feet);
+      cam.translateX(.30);
+      cam.translateY(.83);
+      cam.translateZ(.55);
+    }
     draw(dt);
     if (g.mode === 'play' || g.mode === 'title') p.adapt(ms);
     average += (ms - average) * 0.05;

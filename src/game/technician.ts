@@ -6,12 +6,19 @@ const X = new T.Vector3(1,0,0), Y = new T.Vector3(0,1,0), Z = new T.Vector3(0,0,
 const q = new T.Quaternion(), parent = new T.Quaternion(), inverse = new T.Quaternion();
 const grip = new T.Vector3(), origin = new T.Vector3();
 
+export type Item = 'can' | 'coil' | 'fuse';
+
 export class Technician {
   private root = new T.Group();
   private joints = new Map<string, { bone:T.Bone; rest:T.Quaternion }>();
   private skin!: T.SkinnedMesh;
   private full!: T.BufferAttribute;
-  private sleeve!: T.BufferAttribute;
+  private left!: T.BufferAttribute;
+  private right!: T.BufferAttribute;
+  private both!: T.BufferAttribute;
+  private armRest = new T.Vector3();
+  private fingers: {bone:T.Bone; rest:T.Quaternion; joint:number; thumb:boolean}[] = [];
+  private rightSocket = new T.Object3D();
   private mixer!: T.AnimationMixer;
   private actions: Record<string,T.AnimationAction> = {};
   private saved = new Map<T.Bone,T.Quaternion>();
@@ -19,43 +26,57 @@ export class Technician {
   private socket = new T.Object3D();
 
   async load(scene:T.Scene) {
-    const {scene:body} = await new GLTFLoader().loadAsync(import.meta.env.BASE_URL+'assets/models/technician.glb');
+    const {scene:body, animations} = await new GLTFLoader().loadAsync(
+      import.meta.env.BASE_URL+'assets/models/detective.glb'
+    );
     this.root.add(body);
     body.updateMatrixWorld(true);
     body.traverse(node => {
-      const b = node as T.Bone;
-      if (b.isBone) this.joints.set(b.name, {bone:b, rest:b.getWorldQuaternion(new T.Quaternion())});
-      if ((node as T.SkinnedMesh).isSkinnedMesh) this.skin = node as T.SkinnedMesh;
+      if (node instanceof T.Bone) {
+        this.joints.set(node.name,{bone:node,rest:node.getWorldQuaternion(new T.Quaternion())});
+      }
+      if (node instanceof T.SkinnedMesh) {
+        node.receiveShadow = true;
+        node.frustumCulled = false;
+        this.skin = node;
+      }
     });
-    this.skin.frustumCulled = false;
-    this.skin.receiveShadow = true;
+    // The detective is a single mesh. In first person draw only the arms holding props.
     const geo = this.skin.geometry, pos = geo.getAttribute('position');
     this.full = geo.index!;
-    const indices:number[] = [];
-    // Only draw the left sleeve and hand in first person, using the same skeleton.
+    const left:number[] = [], right:number[] = [];
     for(let i=0;i<this.full.count;i+=3) {
       const tri = [0,1,2].map(k=>this.full.getX(i+k));
-      if(tri.every(j=>pos.getX(j)>.235 && pos.getY(j)>1.16)) indices.push(...tri);
+      if(tri.every(j=>pos.getX(j)>.30 && pos.getY(j)>1.32)) left.push(...tri);
+      if(tri.every(j=>pos.getX(j)<-.30 && pos.getY(j)>1.32)) right.push(...tri);
     }
-    this.sleeve = new T.Uint16BufferAttribute(indices,1);
-    const hand = this.joints.get('handL')!.bone;
-    hand.add(this.socket);
-    this.socket.position.copy(hand.worldToLocal(new T.Vector3(.742,1.337,-.088)));
-    for(const side of ['L','R']) for(const digit of ['Thumb','Index','Middle','Ring','Pinky'])
-      for(let i=1;i<=3;i++) {
-        const b = this.joints.get(digit+i+side)!.bone;
-        b.rotateX(side==='R' ? .28 : digit==='Thumb' ? .6 : [0,1.05,1.42,1.1][i]);
+    this.left = new T.Uint32BufferAttribute(left,1);
+    this.right = new T.Uint32BufferAttribute(right,1);
+    this.both = new T.Uint32BufferAttribute(left.concat(right),1);
+    this.armRest.copy(this.joints.get('RightArm')!.bone.position);
+    this.joints.get('LeftHand')!.bone.add(this.socket);
+    this.joints.get('RightHand')!.bone.add(this.rightSocket);
+    // Local Y runs down the fingers, Z into the palm, X across the handle.
+    this.socket.position.set(-.002,.074,.022);
+    for(const digit of ['Thumb','Index','Middle','Ring','Pinky']) {
+      for(let i=0;i<3;i++) {
+        const name = 'Hand'+digit+(i+1);
+        const leftBone = this.joints.get('Left'+name)!.bone;
+        const thumb = digit==='Thumb';
+        leftBone.rotateX((thumb ? [.56,.56,.28] : [1.31,1.49,1.15])[i]);
+        if(thumb) leftBone.rotateZ([-.28,-.66,-.52][i]);
+        const bone = this.joints.get('Right'+name)!.bone;
+        this.fingers.push({bone,rest:bone.quaternion.clone(),joint:i,thumb});
       }
-    const head = this.joints.get('head')!.bone;
+    }
+    const head = this.joints.get('Head')!.bone;
     head.add(this.mouth);
-    this.mouth.position.copy(head.worldToLocal(new T.Vector3(0,1.551,.093)));
+    this.mouth.position.copy(head.worldToLocal(new T.Vector3(0,1.685,.084)));
     this.mixer = new T.AnimationMixer(body);
-    const data = await fetch(import.meta.env.BASE_URL+'assets/models/motion.json').then(r=>r.json());
-    for (const json of data) {
-      const clip = T.AnimationClip.parse(json);
+    for (const clip of animations) {
       this.actions[clip.name] = this.mixer.clipAction(clip).setEffectiveWeight(clip.name==='idle'?1:0).play();
     }
-    for (const name of ['upper_armL','forearmL','handL','upper_armR','forearmR','thighR','thighL','shinR','shinL']) {
+    for (const name of ['LeftArm','LeftForeArm','LeftHand','RightArm','RightForeArm','RightHand','RightUpLeg','LeftUpLeg','RightLeg','LeftLeg']) {
       const bone = this.joints.get(name)!.bone;
       this.saved.set(bone,bone.quaternion.clone());
     }
@@ -87,48 +108,77 @@ export class Technician {
     for(const [bone,rotation] of this.saved) rotation.copy(bone.quaternion);
     if(p.crouched && moving) {
       const stride = Math.sin(p.phase)*Math.min(1,p.speed)*.27;
-      for(const side of ['L','R']) {
-        const amount = side==='L'?stride:-stride;
-        this.joints.get('thigh'+side)!.bone.rotateX(amount);
-        this.joints.get('shin'+side)!.bone.rotateX(-amount*.55);
+      for(const side of ['Left','Right']) {
+        const amount = side==='Left'?stride:-stride;
+        this.joints.get(side+'UpLeg')!.bone.rotateX(amount);
+        this.joints.get(side+'Leg')!.bone.rotateX(-amount*.55);
       }
     }
   }
 
-  update(dt:number,p:Player, third:boolean, active:boolean, raise:number, rig:T.Group, lamp:T.Group, carrying:boolean) {
+  update(dt:number,p:Player, third:boolean, active:boolean, raise:number, rig:T.Group, lamp:T.Group, item:Item|null, target:T.Vector3) {
+    const arm = this.joints.get('RightArm')!.bone;
+    arm.position.copy(this.armRest);
     if(active) this.animate(dt,p);
-    this.root.visible = active && (third || raise>.01);
+    this.root.visible = active && (third || raise>.01 || !!item);
     if(!this.root.visible) return;
-    const index = third ? this.full : this.sleeve;
+    const index = third ? this.full : !item ? this.left : raise>.01 ? this.both : this.right;
     if(this.skin.geometry.index !== index) this.skin.geometry.setIndex(index);
     this.skin.castShadow = third;
     this.root.position.set(0,0,0);
     this.root.quaternion.identity();
     const step = Math.sin(p.phase)*Math.min(1,p.speed/3);
-    const turn = third ? -.93 : -1.03;
+    const turn = -1.14;
     if(!third || raise>.001) {
-      this.pose('upper_armL',third ? turn : -2.2,0,third ? -.54 : .88);
-      this.pose('forearmL',third ? turn : -2.23,0,third ? .76+step*.06 : .98);
-      this.pose('handL',third ? turn : -1.66,0,.07+step*.035);
+      this.pose('LeftArm',third ? turn : -2.2,0,third ? -1.28 : .88);
+      this.pose('LeftForeArm',third ? turn : -2.06,0,third ? (p.crouched ? .12 : -.24)+step*.06 : 1.19);
+      this.pose('LeftHand',third ? turn : -1.66,0,(third ? -.21 : .52)+step*.035);
       if(third) for(const [bone,rotation] of this.saved) {
-        if(['upper_armL','forearmL','handL'].includes(bone.name)) bone.quaternion.slerp(rotation,1-raise);
+        if(['LeftArm','LeftForeArm','LeftHand'].includes(bone.name)) bone.quaternion.slerp(rotation,1-raise);
       }
     }
-    if(carrying) {
-      this.pose('upper_armR',1.34,0,1.39);
-      this.pose('forearmR',1.48,0,-.22);
+    const curl = !item ? [.21,.4,.2] : item==='fuse' ? [.88,1.17,.92]
+      : item==='coil' ? [1.08,1.26,1.02] : [1.18,1.38,1.08];
+    for(const {bone,rest,joint,thumb} of this.fingers) {
+      bone.quaternion.copy(rest);
+      if(thumb && item) {
+        bone.rotateX([.53,.53,.28][joint]);
+        bone.rotateZ([.28,.63,.5][joint]);
+      } else bone.rotateX(curl[joint]*(thumb ? .45 : 1));
+    }
+    if(item) {
+      if(third && item==='can') {
+        // Let the weight pull the elbow straight. Bring the load forward to clear bent knees.
+        const low = p.crouched;
+        this.pose('RightArm',low ? 1.04 : 1.55,low ? 0 : .26,low ? 1.34 : 1.49);
+        this.pose('RightForeArm',low ? 1.05 : 2.55,low ? 0 : .32,(low ? .12 : 1.67)-step*.08);
+        this.pose('RightHand',low ? 1.57 : Math.PI,0,low ? .20 : 1.13);
+      } else {
+        const lift = item==='fuse' ? .50 : .20;
+        this.pose('RightArm',third ? .80 : 2.2,0,third ? 1.37-lift*.4 : -.88);
+        this.pose('RightForeArm',third ? 1.05 : 2.06,0,third ? (p.crouched ? -.10 : .52-lift)-step*.06 : -1.19);
+        this.pose('RightHand',1.57,0,third ? .37-lift : -.48);
+      }
+      this.rightSocket.position.set(0,item==='fuse' ? .083 : .076,item==='fuse' ? .034 : .027);
     }
     this.socket.getWorldPosition(grip);
     if(third) {
-      this.root.rotation.y = p.yaw+Math.PI;
+      this.root.rotation.y = p.bodyYaw+Math.PI;
       this.root.position.copy(p.feet);
 
       this.socket.getWorldPosition(grip);
       lamp.position.copy(rig.worldToLocal(grip));
-      lamp.quaternion.premultiply(q.setFromAxisAngle(Y,p.yaw)).premultiply(rig.getWorldQuaternion(inverse).invert());
+      if(item) rig.worldToLocal(this.rightSocket.getWorldPosition(target));
     } else {
       rig.getWorldQuaternion(this.root.quaternion).multiply(q.setFromAxisAngle(Y,Math.PI));
       this.root.position.copy(rig.localToWorld(origin.copy(lamp.position))).sub(grip.applyQuaternion(this.root.quaternion));
+      if(item) {
+        // Move just the detached first-person sleeve onto the pickup animation.
+        const space = arm.parent!;
+        space.worldToLocal(rig.localToWorld(origin.copy(target)));
+        space.worldToLocal(this.rightSocket.getWorldPosition(grip));
+        arm.position.add(origin.sub(grip));
+      }
     }
   }
 }
