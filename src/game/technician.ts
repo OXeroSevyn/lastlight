@@ -17,7 +17,7 @@ export class Technician {
   private right!: T.BufferAttribute;
   private both!: T.BufferAttribute;
   private armRest = new T.Vector3();
-  private fingers: {bone:T.Bone; rest:T.Quaternion; joint:number; thumb:boolean}[] = [];
+  private fingers: {bone:T.Bone; rest:T.Quaternion; joint:number; thumb:boolean; left:boolean}[] = [];
   private rightSocket = new T.Object3D();
   private mixer!: T.AnimationMixer;
   private actions: Record<string,T.AnimationAction> = {};
@@ -27,7 +27,7 @@ export class Technician {
 
   async load(scene:T.Scene) {
     const {scene:body, animations} = await new GLTFLoader().loadAsync(
-      import.meta.env.BASE_URL+'assets/models/detective.glb'
+      import.meta.env.BASE_URL+'assets/models/station-keeper.glb'
     );
     this.root.add(body);
     body.updateMatrixWorld(true);
@@ -41,7 +41,7 @@ export class Technician {
         this.skin = node;
       }
     });
-    // The detective is a single mesh. In first person draw only the arms holding props.
+    // In first person draw only the arms holding props.
     const geo = this.skin.geometry, pos = geo.getAttribute('position');
     this.full = geo.index!;
     const left:number[] = [], right:number[] = [];
@@ -61,17 +61,16 @@ export class Technician {
     for(const digit of ['Thumb','Index','Middle','Ring','Pinky']) {
       for(let i=0;i<3;i++) {
         const name = 'Hand'+digit+(i+1);
-        const leftBone = this.joints.get('Left'+name)!.bone;
         const thumb = digit==='Thumb';
-        leftBone.rotateX((thumb ? [.56,.56,.28] : [1.31,1.49,1.15])[i]);
-        if(thumb) leftBone.rotateZ([-.28,-.66,-.52][i]);
-        const bone = this.joints.get('Right'+name)!.bone;
-        this.fingers.push({bone,rest:bone.quaternion.clone(),joint:i,thumb});
+        for(const side of ['Left','Right']) {
+          const bone = this.joints.get(side+name)!.bone;
+          this.fingers.push({bone,rest:bone.quaternion.clone(),joint:i,thumb,left:side==='Left'});
+        }
       }
     }
     const head = this.joints.get('Head')!.bone;
     head.add(this.mouth);
-    this.mouth.position.copy(head.worldToLocal(new T.Vector3(0,1.685,.084)));
+    this.mouth.position.copy(head.worldToLocal(new T.Vector3(0,1.625,.165)));
     this.mixer = new T.AnimationMixer(body);
     for (const clip of animations) {
       this.actions[clip.name] = this.mixer.clipAction(clip).setEffectiveWeight(clip.name==='idle'?1:0).play();
@@ -102,7 +101,7 @@ export class Technician {
       const target = name===state ? 1 : 0;
       action.setEffectiveWeight(T.MathUtils.lerp(action.weight,target,alpha));
     }
-    this.actions.walk.timeScale = (p.backwards?-1:1)*p.speed/1.32;
+    this.actions.walk.timeScale = (p.backwards?-1:1)*p.speed/1.83;
     this.actions.sprint.timeScale = p.speed/4.26;
     this.mixer.update(dt);
     for(const [bone,rotation] of this.saved) rotation.copy(bone.quaternion);
@@ -137,11 +136,18 @@ export class Technician {
         if(['LeftArm','LeftForeArm','LeftHand'].includes(bone.name)) bone.quaternion.slerp(rotation,1-raise);
       }
     }
-    const curl = !item ? [.21,.4,.2] : item==='fuse' ? [.88,1.17,.92]
+    const relax = [.21,.4,.2];
+    const curl = !item ? relax : item==='fuse' ? [.88,1.17,.92]
       : item==='coil' ? [1.08,1.26,1.02] : [1.18,1.38,1.08];
-    for(const {bone,rest,joint,thumb} of this.fingers) {
+    const lanternGrip = raise>.01 ? raise : 0;
+    for(const {bone,rest,joint,thumb,left} of this.fingers) {
       bone.quaternion.copy(rest);
-      if(thumb && item) {
+      if(left) {
+        const base = relax[joint]*(thumb ? .45 : 1);
+        const hold = (thumb ? [.56,.56,.28] : [1.31,1.49,1.15])[joint];
+        bone.rotateX(T.MathUtils.lerp(base,hold,lanternGrip));
+        if(thumb && lanternGrip) bone.rotateZ([-.28,-.66,-.52][joint]*lanternGrip);
+      } else if(thumb && item) {
         bone.rotateX([.53,.53,.28][joint]);
         bone.rotateZ([.28,.63,.5][joint]);
       } else bone.rotateX(curl[joint]*(thumb ? .45 : 1));
