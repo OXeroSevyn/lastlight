@@ -1,0 +1,65 @@
+/* Letterpress type over the live valley. */
+.ui{--gold:#efbd77;--paper:#fff4df;--deep:#10191c;--mono:"B612 Mono",monospace;--serif:Georgia,"Times New Roman",serif;--signal:#e99651;--shade:#091215df}
+.ui .title{
+  --logo:min(41vw,66vh,690px);
+  color:var(--paper);padding:0 0 0 7vw;justify-content:center;gap:0;
+  background:linear-gradient(90deg,#050e13ee,#081217b8 29%,#08121838 57%,transparent 76%),
+    linear-gradient(0deg,#050d12ce,transparent 25%,transparent 75%,#050d126b);
+}
+.ui .wordmark{width:var(--logo);text-align:center;text-shadow:0 3px 20px #081115}
+.ui .sigil{margin:0 auto 2.5%;width:29%;color:var(--gold)}
+.ui .wordmark h1{font:normal calc(var(--logo)*.165)/1 var(--serif);white-space:nowrap;text-transform:uppercase;letter-spacing:-.018em}
+.ui .wordmark span{display:flex;align-items:center;gap:6%;color:var(--gold);font:normal calc(var(--logo)*.051)/1.25 var(--serif);letter-spacing:.58em;margin:2.3% 3% 0}
+.ui .wordmark span:before,.ui .wordmark span:after{content:"";flex:1;height:1px;background:currentColor;opacity:.62}
+.ui .wordmark span:after{margin-left:-.58em}
+.ui .wordmark p{font:italic clamp(16px,calc(var(--logo)*.037),25px)/1.48 var(--serif);color:#f1e9d9;max-width:32ch;margin:6% auto 0;text-wrap:balance}
+.ui .mainMenu{margin-top:clamp(20px,5vh,64px);display:grid;justify-items:center;gap:1.2vh;width:var(--logo)}
+.ui .mainMenu button{border:0;color:var(--paper);border-radius:1px;font:normal clamp(12px,1.6vh,16px) var(--mono);text-align:center;letter-spacing:.11em;text-transform:uppercase;padding:.72em 1em;background:none}
+.ui .mainMenu .primary{background:var(--gold);color:#171818;min-width:min(24vw,285px);font-weight:bold;padding:1.14em 2.2em;box-shadow:0 4px 28px #0004;display:flex;align-items:center;justify-content:space-between;gap:3em}
+.ui .mainMenu .primary:after{content:"";border:solid currentColor;border-width:1.5px 1.5px 0 0;width:.63em;height:.63em;transform:rotate(45deg)}
+.ui .mainMenu button:hover,.ui .mainMenu button[aria-expanded=true]{color:var(--gold)}
+.ui .mainMenu button.primary:hover{background:var(--paper);color:#151e20}
+.ui .mainMenu button:focus-visible{outline:1px solid #fee6bd;outline-offset:4px}
+.ui .options{display:flex;gap:1em}
+.ui .masthead,.ui .band{position:absolute;display:flex;align-items:center;gap:1.1em;font:clamp(10px,1.34vh,14px) var(--mono);letter-spacing:.17em;color:#eee7d5d9}
+.ui .masthead{left:4vw;top:5vh}
+.ui .masthead b{opacity:.48}
+.ui .live{width:7px;height:7px;border-radius:50%;background:var(--gold);box-shadow:0 0 11px #ffad45}
+.ui .band{bottom:5vh;right:4vw}
+.ui .band i{width:9vw;height:10px;display:block;background:repeating-linear-gradient(90deg,#fbe3baad 0 1px,transparent 1px 5px);mask-image:linear-gradient(90deg,transparent,#000,transparent)}
+.ui .title .side{position:absolute;right:5vw;width:min(44vw,650px);max-height:84vh;overflow:auto;background:#101a1df5;color:var(--paper);padding:2em;border:1px solid #e7d3a446;box-shadow:0 15px 80px #0007}
+.ui .title .side:before{content:'STATION   /   FIELD MANUAL';display:block;color:var(--gold);font:.78em var(--mono);letter-spacing:.14em;border-bottom:1px solid #fff2;padding-bottom:1.1em;margin-bottom:1.4em}
+.ui .title .keys{grid-template-columns:1fr 1fr;gap:.9em}
+.ui .title .side .settings{--ink:#eee6da;--enamel:#122025;--steel:#afc1c4}
+.ui .title .side :focus-visible{outline-color:var(--gold)}
+.ui .plate{border:0;border-radius:1px;box-shadow:0 20px 90px #0006,inset 0 3px #dda260}
+.ui .centre{background:linear-gradient(120deg,#09151ddd,#10171b73);backdrop-filter:blur(6px)}
+.ui .plate h1,.ui .load h1{font:normal 2.4em var(--serif)}
+.ui .plate .primary{background:#ecb571}
+.ui .loading{background:radial-gradient(ellipse at 50% 100%,#203741,#091115 80%)}
+.ui .load{text-align:center;width:min(27em,85vw)}
+.ui .load h1{text-transform:uppercase;letter-spacing:.04em;font-size:clamp(24px,4vw,40px)}
+.ui .load-text{font:12px var(--mono);letter-spacing:.1em;color:#d6c7b4}
+.ui .load .scale{color:var(--gold)}
+.ui .caption{font:normal clamp(16px,2.25vh,24px)/1.4 var(--serif);text-align:center;max-width:min(56ch,95vw);background:linear-gradient(90deg,transparent,#071115e8 12% 88%,transparent);padding:.65em 2.5em;text-shadow:0 1px 3px #000}
+.ui .caption strong{color:var(--gold);font:normal 11px var(--mono);text-transform:uppercase;letter-spacing:.16em;margin-bottom:.4em}
+.ui .caption.note{border-left:3px solid var(--gold);background:#11191ceb;color:#f9ecda;padding:.6em 1.3em}
+.ui .prompt,.ui .carry,.ui .heat{font-size:clamp(13px,1.72vh,17px);border-radius:2px}
+.ui .prompt kbd,.ui .keys kbd{border:1px solid #c9b78f;border-radius:2px;color:#211b16;background:#f1ddba}
+.ui .carry{top:auto;right:2.2vw;bottom:4vh;max-width:21vw;font-size:12px;line-height:1.6}
+@media(max-width:900px){.ui .title .keys{grid-template-columns:1fr}.ui .title .side{padding:1.25em}.ui .carry{bottom:auto;top:15vh;max-width:38vw}}
+@media(max-aspect-ratio:1/1){.ui .title{--logo:min(84vw,60vh);align-items:center;padding:0;background:linear-gradient(0deg,#061014ed,#0a151e7a)}.ui .title .side{position:relative;right:auto;max-height:40vh;width:88vw}.ui .title:has(.side:not([hidden])) .wordmark{display:none}.ui .mainMenu{margin-bottom:1em}.ui .title .keys{grid-template-columns:1fr 1fr;font-size:13px}.ui .title .settings{font-size:13px}}
+@media(max-height:550px){.ui .title{--logo:min(43vw,65vh)}.ui .masthead,.ui .band,.ui .wordmark p{display:none}.ui .mainMenu{gap:0}.ui .mainMenu .primary{padding:.7em 1.5em}}
+.ui .centre:has(.end){backdrop-filter:none;background:linear-gradient(90deg,#07131cf2,#0912169e 42%,#07111a1c)}
+.ui .end.plate{margin:auto 0 auto 4vw;background:none;color:var(--paper);box-shadow:none;max-width:min(90vw,32em)}
+.ui .end h1{font-size:clamp(42px,5.6vw,84px);letter-spacing:-.04em}
+.ui .end h1:before{display:block;content:'LAST LIGHT    /    STATION 07';color:var(--gold);font:13px var(--mono);letter-spacing:.21em;margin-bottom:2em}
+.ui .end-text{font:1.3em/1.5 var(--serif)}
+.ui .end-text p+p{color:var(--gold);font:14px/1.6 var(--mono)}
+.ui .end button{color:var(--paper);border-color:#fae2b367;border-radius:0}
+.ui .end button.primary{color:var(--ink);font:700 .94em var(--mono);padding:.9em 1.6em;text-transform:uppercase}
+.ui .end button.primary:hover{background:var(--paper)}
+.ui .end button:focus-visible{outline-color:var(--gold)}
+.ui .centre.solid{background:var(--ink)}
+.ui .title .side .settings button{border-color:var(--gold)}
+@media(max-aspect-ratio:1/1){.ui .end.plate{margin:auto}.ui .centre:has(.end){background:#081319cd}}

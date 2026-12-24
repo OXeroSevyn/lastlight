@@ -9,6 +9,9 @@ import type { Relay, Sites } from '../world/sites';
 import { BREATH } from '../world/weather';
 import { clamp, lerp, smooth } from '../world/noise';
 import { STREAM, STREAM_Y } from '../world/layout';
+import { loadRun, saveRun, parts, relays, type RelayKey } from './checkpoint';
+import { Valley } from '../world/valley';
+import { Field } from '../ui/field';
 import { Hands } from './hands';
 import type { Physics } from './physics';
 import type { Input, Player } from './player';
@@ -41,6 +44,7 @@ export class Game {
   mode: Mode = 'title';
   /** Keeps the title camera where it was put, for fixed pictures. */
   still = false;
+  preview = false;
   warmth = 1;
   time = 0;
   /** Progress of each relay: 0 needs its part, 1 part fitted, 2 running. */
@@ -69,8 +73,12 @@ export class Game {
   private engine = 0;
   private end = 0;
   private titleT = 0;
-  private seenMap = false;
   private warned = false;
+  private firstGust = false;
+  private gust = 0;
+  private sheltered = false;
+  get shelter(){return this.sheltered;}
+  get weatherFront(){return this.gust;}
   private readonly drunk = new Set<THREE.Object3D>();
   private readonly fireLight = new THREE.PointLight(0xff8a3c, 0, 13, 2);
   private readonly auxLight = new THREE.PointLight(0xffffff, 0, 11, 2);
@@ -79,7 +87,17 @@ export class Game {
   private readonly homes = new Map<Item, {position:THREE.Vector3; rotation:THREE.Euler}>();
   private readonly look = new THREE.Vector3();
 
+  private readonly field: Field;
+  private readonly valley: Valley;
+  get pullCount(){return this.pulls;}
+  get frequency(){return this.hz;}
+  get tuneProgress(){return this.tuned/3;}
+  get crateOpen(){return !!this.lidWanted;}
+  get reading(){return this.field.open;}
+
   constructor(private readonly w: World) {
+    this.field=new Field(this,w);
+    this.valley=new Valley(w.scene,w.cabin.floor,w.sites);
     const { cabin: c, sites: s, scene } = w;
     scene.add(this.fireLight, this.auxLight);
     this.hands = new Hands(scene, w.camera, { fuse: s.fuse, can: s.can, coil: s.coil });
@@ -120,9 +138,9 @@ export class Game {
     };
     return [
       { at: c.doorPoint, reach: 2.1, text: () => (this.doorOpen ? 'Close the door' : 'Open the door'), act: () => { this.doorOpen = !this.doorOpen; sound.play(this.doorOpen ? 'doorOpen' : 'doorClose', c.doorPoint); } },
-      { at: c.radio, text: () => (this.done === 3 ? 'Send the transmission' : null), hold: 5, start: () => sound.transmit(5), stop: () => sound.hush(), act: () => this.win() },
+      { at: c.radio, text: () => (this.done === 3 ? (this.tapes.size===3?'Send warning and blast log':'Send warning · '+this.tapes.size+'/3 recordings') : null), hold: 5, start: () => sound.transmit(5), stop: () => sound.hush(), act: () => this.win() },
       { at: c.radio, text: () => (this.done < 3 ? 'Call valley control' : null), act: () => { sound.play('static', c.radio); ui.caption('Valley control', this.advice(), 7, true); } },
-      { at: c.map, reach: 2.6, text: () => (this.seenMap ? null : 'Study the map'), act: () => { this.seenMap = true; sound.play('paper', c.map); say('A is east. B is west, over the stream. C is on the ridge to the north-east. The trails are signed.', 8); } },
+      { at: c.map, reach: 2.6, text: () => 'Study the map', act: () => this.field.showMap() },
       { at: c.note, text: () => 'Read the note', act: () => { sound.play('paper', c.note); say('Relay A: fuse blown, spare in the tool shed. Relay B: tank dry, fuel at the old camp. Relay C: cable cut, spool at the north cache.', 10); } },
       { at: c.stove, text: () => (this.stove < 0.75 ? 'Add wood to the stove' : null), hold: 0.9, act: () => { this.stove = 1; sound.play('lid', c.stove); } },
       { at: s.fire.at, reach: 2.4, text: () => (this.camp < 0.25 ? 'Light the fire' : null), hold: 1.6, start: () => sound.play('match', s.fire.at), act: () => { this.camp = 1; } },
@@ -169,6 +187,7 @@ export class Game {
   take(item: Item, preview = false): void {
     if (this.items[item] !== 'world') return;
     this.items[item] = 'held';
+    this.field.track(item);
     this.w.sites[item].visible = false;
     if (preview && item==='coil') this.lidWanted = 1;
     if (!preview) this.w.sound.play('pickup');
@@ -219,6 +238,8 @@ export class Game {
 
   reset(): void {
     const { cabin: c, sites: s, player, physics, atmosphere, ui, sound } = this.w;
+    this.preview=false; this.gust=0; this.firstGust=false; this.sheltered=false;
+    this.tapes.clear(); this.lastSave='';
     this.warmth = 1; this.time = 0; this.relay.A = this.relay.B = this.relay.C = 0;
     this.items.fuse = this.items.can = this.items.coil = 'world';
     for (const [item,home] of this.homes) {
@@ -231,7 +252,7 @@ export class Game {
     this.doorOpen = false; this.doorAngle = 0; this.lidOpen = this.lidWanted = 0;
     this.stove = 0.55; this.camp = 0; this.hz = this.tuned = this.crankTurn = this.cranking = 0;
     this.pulls = 0; this.pullT = 9; this.leverT = 0; this.lightning = 12; this.engine = 0; this.end = 0;
-    this.seenMap = this.warned = false; this.drunk.clear(); this.held = 0; this.spent = false; this.target = null;
+    this.field.reset(); this.warned = false; this.drunk.clear(); this.held = 0; this.spent = false; this.target = null;
     for (const r of [s.A, s.B, s.C]) this.paint(r, false);
     this.hands.reset();
     atmosphere.storm = 0; U.wet.value = 0; U.rain.value = 0; SCREEN.fade.value = 0; SCREEN.cold.value = 0;
@@ -240,22 +261,63 @@ export class Game {
     sound.reset(); ui.reset(); this.carry();
   }
 
+  readonly tapes = new Set<RelayKey>();
+  private lastSave = '';
+  private flasks() { return [this.w.cabin.thermos,...this.w.sites.thermos.map(t=>t.mesh)]; }
+
+  checkpoint(force=false): void {
+    if(this.mode!=='play'||this.preview) return;
+    const id = [this.done,...Object.values(this.relay),...Object.values(this.items),this.lidWanted,this.pulls,this.drunk.size,this.tapes.size,Math.floor(this.time/30),this.hands.lantern].join('/');
+    if(!force && id===this.lastSave) return;
+    this.lastSave=id;
+    const pos = (p:Item) => {
+      const o=this.w.sites[p];
+      return [...o.position.toArray(),o.rotation.x,o.rotation.y,o.rotation.z];
+    };
+    saveRun({relay:this.relay,carried:parts.filter(k=>this.items[k]==='held'),time:this.time,tapes:[...this.tapes],
+      lantern:this.hands.lantern,storm:this.w.atmosphere.storm,crate:!!this.lidWanted,pulls:this.pulls,
+      drinks:this.flasks().map((o,i)=>this.drunk.has(o)?i:-1).filter(i=>i>=0),
+      pickups:{fuse:pos('fuse'),can:pos('can'),coil:pos('coil')}});
+  }
+
+  restore():void {
+    const c=loadRun();
+    if(!c){ this.begin(); return; }
+    this.reset(); this.mode='play';
+    this.time=c.time; this.weather(c.storm); this.hands.lantern=c.lantern;
+    this.pulls=c.pulls; this.lidOpen=this.lidWanted=Number(c.crate);
+    const sites=this.w.sites;
+    relays.forEach((k,i)=>{
+      const p=parts[i], o=sites[p], a=c.pickups[p];
+      this.relay[k]=c.relay[k]; this.paint(sites[k],c.relay[k]===2);
+      o.position.fromArray(a); o.rotation.set(a[3],a[4],a[5],'YXZ'); this.syncPickup(p);
+      if(c.relay[k]) { o.visible=false; this.items[p]='used'; }
+      else if(c.carried.includes(p)) this.take(p,true);
+    });
+    this.flasks().forEach((o,i)=>{if(c.drinks.includes(i)) this.drunk.add(o);});
+    c.tapes.forEach(k=>this.tapes.add(k));
+    sites.A.fuse.visible=!!this.relay.A; sites.C.cable.visible=!!this.relay.C;
+    this.leverT=Number(this.relay.A===2); this.hz=this.relay.C===2?50:0;
+    this.w.ui.caption(null,'Back at the station. Your repairs, supplies and recordings are saved.',4);
+  }
+
   begin(): void {
     this.reset();
     this.mode = 'play';
     SCREEN.fade.value = 1;
     this.w.ui.caption('Valley control', 'Last Light, this is valley control. All three of your relays are down, and there is a storm front due by nightfall.', 7.5);
-    this.w.ui.caption('Valley control', 'Get them running, then report in from the station set. There is a note on your table.', 6.5);
+    this.w.ui.caption('Valley control', 'Check the map with M. When a relay comes online, use R to tune in to the old recordings.', 6.5);
   }
 
   private win(): void {
     if (this.mode !== 'play') return;
+    if(!this.preview)saveRun(null);
     this.mode = 'won'; this.end = 0;
-    this.w.ui.prompt(null); this.w.input.release(); this.w.input.active = false;
+    this.field.reset(); this.w.ui.prompt(null); this.w.input.release(); this.w.input.active = false;
   }
 
   private lose(): void {
-    this.mode = 'lost'; this.end = 0;
+    this.mode = 'lost'; this.end = 0; this.field.reset();
     this.w.ui.prompt(null); this.w.input.release(); this.w.input.active = false;
   }
 
@@ -271,7 +333,19 @@ export class Game {
   update(dt: number): void {
     const { player, input, ui, sound, camera, atmosphere, settings } = this.w;
     if (this.mode === 'pause') return;
-    if (this.mode === 'title') this.titleView(dt);
+    if (this.mode==='play' && this.field.read(dt)) {
+      if(this.held>0)this.target?.stop?.();
+      this.held=0;this.target=null;ui.prompt(null);
+      return;
+    }
+    const dawn=this.mode==='won' && this.end>=4.5;
+    if(dawn) {
+      // Cut under the fade to the following morning, looking across the roof.
+      const u=settings.bob && !this.w.calm?smooth(4.5,16,this.end):.4;
+      this.gust=0;this.weather(.16);U.wet.value=.82;
+      camera.position.set(9+u*3,this.w.cabin.floor+4.6+u*4,13+u*3);
+      camera.lookAt(-5,this.w.cabin.floor+3+u*2,1);
+    } else if (this.mode === 'title') this.titleView(dt);
     else if (this.mode !== 'intro') {
       const cold = smooth(0.42, 0.02, this.warmth), playing = this.mode === 'play';
       const burden = this.items.can === 'held' ? 0.82 : this.items.coil === 'held' ? 0.92 : 1;
@@ -279,10 +353,12 @@ export class Game {
       if (input.took('KeyV') && playing) player.shoulder = !player.shoulder;
       player.bob = settings.bob;
       player.update(dt, input, settings.sensitivity, lerp(1, 0.62, cold), burden, !playing || (this.held > 0 && !!this.target?.hold));
-      if (playing) { this.time += dt; this.interact(dt); this.survive(dt, cold); }
+      if (playing) { this.time += dt; this.interact(dt); if(this.mode==='play') {this.survive(dt, cold);this.checkpoint();} }
       SCREEN.cold.value += (cold - SCREEN.cold.value) * Math.min(1, dt * 2);
     }
-    this.hands.update(dt, player, this.mode !== 'title');
+    if(this.mode==='play')this.field.update(dt);
+    if(dawn)this.hands.lantern=false;
+    this.hands.update(dt, player, this.mode !== 'title' && !dawn);
     this.world(dt);
     if (this.mode === 'won' || this.mode === 'lost') this.finish(dt);
     else SCREEN.fade.value = Math.max(0, SCREEN.fade.value - dt * 0.7);
@@ -303,6 +379,7 @@ export class Game {
     // Eyes adjust to the darker room
     this.adapt += ((inside ? lerp(1.9, 1.35, atmosphere.storm) : 1) - this.adapt) * Math.min(1, dt * 1.6);
     atmosphere.update(dt, camera.position, this.adapt);
+    U.fogDensity.value+=this.gust*.012;
     U.eye.value.copy(camera.position);
   }
   private adapt = 1;
@@ -315,9 +392,9 @@ export class Game {
   private titleView(dt: number): void {
     if (this.still) return;
     this.titleT += dt;
-    const t = this.titleT * 0.035, cam = this.w.camera, f = this.w.cabin.floor;
-    cam.position.set(10.5 + Math.sin(t) * 1.6, f + 1.25 + Math.sin(t * 0.7) * 0.2, 13.6 + Math.cos(t) * 0.8);
-    cam.rotation.set(0.05, 0.72 + Math.sin(t * 0.8) * 0.09, 0, 'YXZ');
+    const t = this.w.calm?0:this.titleT * 0.035, cam = this.w.camera, f = this.w.cabin.floor;
+    cam.position.set(4.35 + Math.sin(t)*.42, f + 1.18 + Math.sin(t*.7)*.12, 12 + Math.cos(t)*.55);
+    cam.rotation.set(.066, Math.atan2(cam.position.x,cam.position.z)+Math.atan(Math.min(.38,cam.aspect*.21)), 0, 'YXZ');
   }
 
   private interact(dt: number): void {
@@ -383,8 +460,13 @@ export class Game {
       const d = player.eye.distanceTo(s.fire.at);
       if (d < 4.2) rate += this.camp * 0.03 * smooth(4.2, 1.6, d);
     }
+    // A live cabinet has a small heater. Resting there costs time as the front rolls in.
+    const heated=relays.some(k=>this.relay[k]===2 && player.feet.distanceTo(s[k].base)<3.8);
+    this.sheltered=this.inside()||heated||(this.camp>.1 && player.eye.distanceTo(s.fire.at)<3.5);
+    if(heated) rate=Math.max(rate,.012);
+    if(!this.sheltered) rate-=.0045*this.gust;
     this.warmth = clamp(this.warmth + rate * dt, 0, 1);
-    if (!this.warned && this.warmth < 0.4) { this.warned = true; ui.caption(null, 'Your hands are going numb. Find a fire, or something hot to drink.', 5); }
+    if (!this.warned && this.warmth < 0.4) { this.warned = true; ui.caption(null, 'Your hands are going numb. Find a fire, hot flask or working relay.', 5); }
     if (this.warmth > 0.7) this.warned = false;
     if (this.warmth <= 0 && cold > 0.9) this.lose();
   }
@@ -393,14 +475,20 @@ export class Game {
   private world(dt: number): void {
     const { atmosphere: atm, cabin: c, sites: s, physics, player, sound, camera } = this.w;
     if (this.mode === 'play') {
-      const goal = Math.min(1, STORM[this.done] + Math.min(0.08, this.time / 7000));
+      const goal = Math.min(1,Math.max(STORM[this.done],this.time/760)+Math.min(.07,this.time/3800));
+      const phase=(this.time+19)%102;
+      this.gust=smooth(.4,.63,atm.storm)*smooth(62,71,phase)*(1-smooth(87,99,phase));
+      if(!this.firstGust && this.gust>.15){
+        this.firstGust=true;
+        this.w.ui.caption('Valley control','Squall coming over the ridge. Stay close to a fire or a working relay to warm up.',6,true);
+      }
       atm.storm += clamp(goal - atm.storm, -dt * 0.05, dt * 0.0085);
-      U.rain.value = smooth(0.46, 0.8, atm.storm);
+      U.rain.value = Math.min(1,smooth(.46,.8,atm.storm)+this.gust*.48);
       U.wet.value = clamp(U.wet.value + (U.rain.value > 0.02 ? U.rain.value / 50 : -1 / 150) * dt, 0, 1);
     }
     const t = (U.time.value += dt), gust = Math.sin(t * 0.31) * 0.5 + Math.sin(t * 0.83 + 1) * 0.3 + Math.sin(t * 2.1) * 0.12;
     U.windPrev.value = U.wind.value; U.windPhasePrev.value = U.windPhase.value;
-    const wind = lerp(0.2, 0.92, atm.storm) * (1 + gust * 0.26);
+    const wind = (lerp(0.2, 0.92, atm.storm)+.47*this.gust) * (1 + gust * 0.26);
     U.wind.value += (wind - U.wind.value) * Math.min(1, dt * 1.5);
     U.rainDrift.value += dt * U.wind.value * 5.5;
     U.windPhase.value += dt * (0.7 + U.wind.value * 1.5);
@@ -410,6 +498,7 @@ export class Game {
       if (this.lightning <= 0) {
         const far = Math.random();
         this.lightning = lerp(11, 30, Math.random()) * lerp(1.3, 0.75, atm.storm);
+        if(!this.w.calm)this.valley.strike(camera);
         atm.strike(lerp(0.75, 0.22, far) * (this.w.calm ? 0.3 : 1));
         sound.thunder(lerp(350, 3200, far));
       }
@@ -469,6 +558,7 @@ export class Game {
       this.auxLight.intensity = this.inside() ? lerp(2.6 * flick, 1.7, day) : 0;
       if (!this.inside()) { this.auxLight.position.copy(this.hands.lightCenter); this.auxLight.color.copy(LAMPLIGHT); this.auxLight.intensity = this.hands.glow; }
     }
+    this.valley.update(camera,dt,this.relay,this.camp,this.stove,atm.storm,this.w.calm);
     const blink = this.done === 3 ? 1 : 0.55 + 0.45 * Math.sign(Math.sin(t * 2.6));
     for (const [k, r] of [['A', s.A], ['B', s.B], ['C', s.C]] as const) r.lamp.emissiveIntensity = this.relay[k] === 2 ? 9 : 5 * blink + 0.4;
   }
@@ -491,14 +581,14 @@ export class Game {
   private finish(dt: number): void {
     const before = this.end;
     this.end += dt;
-    SCREEN.fade.value = clamp(SCREEN.fade.value + dt * (this.mode === 'won' ? 0.22 : 0.3), 0, 0.93);
-    if (before < 0.6 && this.end >= 0.6 && this.mode === 'won') { this.w.ui.reset(); this.w.ui.caption('Valley control', 'Last Light, we have you, loud and clear. Stay by the stove. We are coming up at first light.', 6); }
-    const show = this.mode === 'won' ? 7.2 : 5; // after the last radio line
+    SCREEN.fade.value=this.mode==='won'?smooth(.5,4.4,this.end)*(1-smooth(4.7,7.6,this.end)):smooth(.3,4,this.end)*.93;
+    if (before < 0.6 && this.end >= 0.6 && this.mode === 'won') { this.w.ui.reset(); this.w.ui.caption('Valley control', this.tapes.size===3?'We have the blast log, Arjun. They’ve stopped the quarry. Your father was telling the truth.':'Message received. The village is clear. There’s another signal underneath yours, but we’re losing it.', 6); }
+    const show = this.mode === 'won' ? 10 : 5; // after the last radio line
     if (before < show && this.end >= show) {
       const m = Math.floor(this.time / 60), sec = Math.floor(this.time % 60).toString().padStart(2, '0');
       this.w.ui.end(this.mode as 'won' | 'lost', this.mode === 'won'
-        ? ['Three relays holding. The valley has its warning.', `Time on the mountain: ${m} min ${sec} s`]
-        : [`${this.done} of 3 relays running when the light went out.`, 'Fires, hot flasks and the station stove will bring your warmth back.']);
+        ? [this.tapes.size===3?'Baba’s last call played on a loop for six years. Tonight, someone finally heard the whole thing.':'The valley has its warning. Recover all three recordings with R to learn why Baba cut the line.', `Time on the mountain: ${m} min ${sec} s`]
+        : [`${this.done} of 3 relays running when the light went out.`, 'Use Continue from the title to return to your last checkpoint.'], this.mode==='won' && this.tapes.size===3?'The last recording':'');
       this.w.ui.show(this.mode as 'won' | 'lost');
     }
   }

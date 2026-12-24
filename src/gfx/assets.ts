@@ -104,7 +104,8 @@ const STAND_INS: Record<string, [Shape, number, number, number, TextureId]> = {
   fern_02: ['fern', 0.9, 0.4, 0.9, 'rocky_terrain_02'], dry_branches_medium_01: ['log', 1.1, 0.06, 0.06, 'bark'],
   grass_medium_02: ['grass', 0.25, 0.3, 0.25, 'forrest_ground_01'],
 };
-export const MODEL_IDS = Object.keys(STAND_INS);
+export const MODEL_IDS = [...Object.keys(STAND_INS), 'norfolk_pine', 'ginkgo'];
+export const hasModel = (id: string): boolean => models.has(id) && !missing.includes(id);
 
 function blades(n: number, w: number, h: number, wide: number): THREE.BufferGeometry {
   const pos: number[] = [], uv: number[] = [], nor: number[] = [], idx: number[] = [];
@@ -177,10 +178,12 @@ async function loadModel(id: string): Promise<void> {
     models.set(id, gltf.scene);
   } catch {
     missing.push(id);
-    const s = standIn(id);
-    s.traverse((o) => { o.castShadow = o.receiveShadow = true; });
-    s.updateMatrixWorld(true);
-    models.set(id, s);
+    if (id in STAND_INS) {
+      const s = standIn(id);
+      s.traverse((o) => { o.castShadow = o.receiveShadow = true; });
+      s.updateMatrixWorld(true);
+      models.set(id, s);
+    }
   }
 }
 

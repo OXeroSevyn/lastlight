@@ -78,8 +78,13 @@ export class Player {
   private lastFoot = 0;
   private low = false;
   get crouched() { return this.low; }
+  get grounded() { return this.physics.grounded; }
+  get airTime() { return this.air; }
   sprinting = false;
   backwards = false;
+  strafe = 0;
+  forward = 0;
+  turnRate = 0;
   private eyeH = 1.62;
   private dip = 0;
   private smoothY = 0;
@@ -93,7 +98,7 @@ export class Player {
     this.physics.place(x, y, z);
     this.now.x = x; this.now.y = y; this.now.z = z;
     this.prev.set(x, y, z); this.feet.set(x, y, z);
-    this.vx = this.vz = this.vy = this.acc = this.stride = this.lastFoot = this.dip = this.exertion = this.air = this.bobAmount = this.speed = 0;
+    this.vx = this.vz = this.vy = this.acc = this.stride = this.lastFoot = this.dip = this.exertion = this.air = this.bobAmount = this.speed = this.strafe = this.forward = this.turnRate = 0;
     this.smoothY = y; this.bodyYaw = this.yaw = yaw; this.pitch = 0; this.low = false; this.eyeH = 1.62;
     this.apply();
   }
@@ -116,13 +121,16 @@ export class Player {
     this.low = this.physics.crouch(frozen ? this.low : input.has('KeyC'));
     const f = frozen ? 0 : Number(input.has('KeyW', 'ArrowUp')) - Number(input.has('KeyS', 'ArrowDown'));
     const s = frozen ? 0 : Number(input.has('KeyD', 'ArrowRight')) - Number(input.has('KeyA', 'ArrowLeft'));
-    const len = Math.hypot(f, s) || 1, running = input.has('ShiftLeft', 'ShiftRight') && f > 0 && !this.low && this.exertion < 0.98;
+    const len = Math.hypot(f, s) || 1, running = input.has('ShiftLeft', 'ShiftRight') && (f > 0 || (f === 0 && s !== 0)) && !this.low && this.exertion < 0.98;
+    const prevBody = this.bodyYaw;
     // Orbit at rest and turn along the shortest arc when movement resumes.
     if (!this.shoulder) this.bodyYaw = this.yaw;
     else if (f || s) {
       const delta = this.yaw - this.bodyYaw;
       this.bodyYaw += Math.atan2(Math.sin(delta), Math.cos(delta)) * (1 - Math.exp(-dt * 12));
     }
+    const dBody = Math.atan2(Math.sin(this.bodyYaw - prevBody), Math.cos(this.bodyYaw - prevBody));
+    this.turnRate += (dBody / Math.max(dt, 1e-4) - this.turnRate) * (1 - Math.exp(-dt * 12));
     this.sprinting = running;
     this.backwards = f < 0;
     const ground = this.surface(), wade = ground === 'water' ? 0.55 : 1;
@@ -153,6 +161,9 @@ export class Player {
       this.speed += (went / STEP - this.speed) * 0.2;
     }
     this.feet.lerpVectors(this.prev, this.now, this.acc / STEP);
+    const bSin = Math.sin(this.bodyYaw), bCos = Math.cos(this.bodyYaw);
+    this.forward = -bSin * this.vx - bCos * this.vz;
+    this.strafe = bCos * this.vx - bSin * this.vz;
     this.exertion = THREE.MathUtils.clamp(this.exertion + dt * (running && this.speed > 2.5 ? 0.055 / burden : -0.11), 0, 1);
 
     const stepLength = this.speed > 2.6 ? 1.18 : 0.74, foot = Math.floor(this.stride / stepLength);

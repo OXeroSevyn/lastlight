@@ -4,7 +4,7 @@ import { U } from '../gfx/world-uniforms';
 import { applyWet, DRY } from '../gfx/materials';
 import { LOOK, PALETTE, PLANT, rgb } from '../gfx/cel';
 import { parts } from '../gfx/assets';
-import { bakeBillboards, billboardGeometry, billboardMaterial, firGeometry, leafMaterial, SPECIES, woodMaterial } from './fir';
+import { canopyRange, bakeBillboards, billboardGeometry, billboardMaterial, firGeometry, leafMaterial, loadedTreeIds, SPECIES, treeLOD, type TreeModelId, woodMaterial } from './fir';
 import { clamp, fbm, lerp, rng, smooth } from './noise';
 import { BRIDGE, clearing, forest, height, PLAY, rockiness, slope, streamDistance, trailDistance } from './layout';
 import { placed, PointField, Scatter, STRIDE, tint, turnedNormal } from './scatter';
@@ -15,7 +15,7 @@ export interface RockBody { geometry: THREE.BufferGeometry; x: number; y: number
 
 interface Layer { field: PointField; scatter: Scatter; from: number; to: number; keep: number; detail: boolean; culled: boolean }
 
-const LOD0 = 34, LOD1 = 92;
+const LOD0 = 32, LOD1 = 80;
 
 export class Vegetation {
   readonly group = new THREE.Group();
@@ -25,6 +25,7 @@ export class Vegetation {
   /** Share of grass and small plants drawn, from the quality setting. */
   density = 1;
   private readonly layers: Layer[] = [];
+  private treeLayers = 0;
   private lastX = 1e9;
   private lastZ = 1e9;
   private lastYaw = 1e9;
@@ -32,6 +33,8 @@ export class Vegetation {
 
   /** Decides where everything stands. Needs no graphics. */
   private readonly treePoints: number[][] = SPECIES.map(() => []);
+  private readonly modelPoints: Record<TreeModelId, number[]> = { norfolk_pine: [], ginkgo: [] };
+  private readonly modelTiles: Record<TreeModelId, number[]> = { norfolk_pine: [], ginkgo: [] };
 
   constructor() {
     this.plantTrees();
@@ -59,11 +62,24 @@ export class Vegetation {
       const roll = r(), sp = roll < 0.36 ? 0 : roll < 0.68 ? 1 : roll < 0.95 ? 2 : 3;
       if (!free(x, z, sp === 2 ? 1.7 : 2.9)) continue;
       const ridge = rockiness(x, z), s = lerp(0.78, 1.2, r()) * (1 - ridge * 0.35);
-      this.push(this.treePoints[sp], x, z, s, { sink: 0.05 + slope(x, z) * 0.6, lean: (r() - 0.5) * 0.06 });
-      const size = SPECIES[sp].trunk * s;
-      if (!edge || Math.max(Math.abs(x), Math.abs(z)) < PLAY + 4) this.trees.push({ x, y: height(x, z), z, r: size * 1.15 + 0.05, h: SPECIES[sp].h * s });
-      this.shade.push({ x, z, r: SPECIES[sp].radius * s * 1.55 + 0.6, k: sp === 3 ? 0.2 : 0.42 });
-      this.shade.push({ x, z, r: 1.15 + size * 2, k: 0.6 });
+      const ids = loadedTreeIds();
+      if (ids.length) {
+        // Plant ginkgos abundantly (~55%) alongside Norfolk Island pines when both are available.
+        const id: TreeModelId = ids.length === 2 ? (r() < 0.55 ? 'ginkgo' : 'norfolk_pine') : ids[0];
+        const hScale = s * (SPECIES[sp].h / 18);
+        this.push(this.modelPoints[id], x, z, hScale, { sink: 0.05 + slope(x, z) * 0.6, lean: (r() - 0.5) * 0.06 });
+        this.modelTiles[id].push(sp & 1);
+        const size = (id === 'ginkgo' ? 0.16 : 0.35) * hScale;
+        if (!edge || Math.max(Math.abs(x), Math.abs(z)) < PLAY + 4) this.trees.push({ x, y: height(x, z), z, r: size * 1.15 + 0.05, h: 18 * hScale });
+        this.shade.push({ x, z, r: (id === 'ginkgo' ? 2.8 : 4.0) * hScale * 1.55 + 0.6, k: sp === 3 ? 0.2 : 0.42 });
+        this.shade.push({ x, z, r: 1.15 + size * 2, k: 0.6 });
+      } else {
+        this.push(this.treePoints[sp], x, z, s, { sink: 0.05 + slope(x, z) * 0.6, lean: (r() - 0.5) * 0.06 });
+        const size = SPECIES[sp].trunk * s;
+        if (!edge || Math.max(Math.abs(x), Math.abs(z)) < PLAY + 4) this.trees.push({ x, y: height(x, z), z, r: size * 1.15 + 0.05, h: SPECIES[sp].h * s });
+        this.shade.push({ x, z, r: SPECIES[sp].radius * s * 1.55 + 0.6, k: sp === 3 ? 0.2 : 0.42 });
+        this.shade.push({ x, z, r: 1.15 + size * 2, k: 0.6 });
+      }
     }
     // Forest beyond the walkable area, only ever seen as billboards
     for (let i = 0; i < 60000; i++) {
@@ -73,12 +89,20 @@ export class Vegetation {
       if (y > 250 + fbm(x / 60, z / 60, 2, 5) * 50 || slope(x, z) > 0.32) continue;
       if (fbm(x / 70, z / 70, 3, 44) < -0.3 || r() > 0.24 * (1 - d / 1100)) continue;
       const sp = r() < 0.55 ? 0 : 1;
-      this.push(this.treePoints[sp], x, z, lerp(0.75, 1.25, r()), { y: y - 0.3, lean: 0 });
+      const ids = loadedTreeIds();
+      if (ids.length) {
+        const id: TreeModelId = ids.length === 2 ? (r() < 0.5 ? 'ginkgo' : 'norfolk_pine') : ids[0];
+        this.push(this.modelPoints[id], x, z, lerp(0.75, 1.25, r()) * (SPECIES[sp].h / 18), { y: y - 0.3, lean: 0 });
+        this.modelTiles[id].push(sp & 1);
+      } else {
+        this.push(this.treePoints[sp], x, z, lerp(0.75, 1.25, r()), { y: y - 0.3, lean: 0 });
+      }
     }
   }
 
   build(renderer: THREE.WebGPURenderer): void {
     this.buildTrees(renderer);
+    this.treeLayers = this.layers.length;
     this.buildStones();
     this.buildUndergrowth();
   }
@@ -97,9 +121,26 @@ export class Vegetation {
   }
 
   private buildTrees(renderer: THREE.WebGPURenderer): void {
+    const cards: number[] = [];
+    const ids = loadedTreeIds();
+    if (ids.length) {
+      ids.forEach((id, k) => {
+        const pts = new Float32Array(this.modelPoints[id]);
+        if (!pts.length) return;
+        const field = new PointField(pts);
+        for (const { geometry, material } of treeLOD(id, 0, null, LOD0)) this.add(field, geometry, material, 260, { to: LOD0 + 6, cast: true });
+        for (const { geometry, material } of treeLOD(id, 1, LOD0, LOD1)) this.add(field, geometry, material, 850, { from: LOD0 - 6, to: LOD1 + 6, cast: true });
+        const tiles = this.modelTiles[id];
+        for (let i = 0, t = 0; i < pts.length; i += STRIDE, t++) {
+          cards.push(pts[i], pts[i + 1], pts[i + 2], pts[i + 3] * 18, k * 2 + tiles[t], pts[i + 5], 0, 0);
+        }
+      });
+      const cardField = new PointField(new Float32Array(cards), 40);
+      this.add(cardField, billboardGeometry(), billboardMaterial(bakeBillboards(renderer), LOD1, ids.length * 2), cardField.count, { from: LOD1 - 6, to: 820 });
+      return;
+    }
     const near = { leaf: leafMaterial(null, LOD0), wood: woodMaterial(null, LOD0) };
     const mid = { leaf: leafMaterial(LOD0, LOD1), wood: woodMaterial(LOD0, LOD1) };
-    const cards: number[] = [];
     SPECIES.forEach((s, i) => {
       const field = new PointField(new Float32Array(this.treePoints[i]));
       const g0 = firGeometry(s, 0), g1 = firGeometry(s, 1);
@@ -290,11 +331,15 @@ export class Vegetation {
     if (moved || force) { this.lastX = x; this.lastZ = z; }
     this.lastYaw = yaw;
     const view = { x: -Math.sin(yaw), z: -Math.cos(yaw), cos: Math.cos(Math.min(2.4, fov / 2 + 0.24)) };
-    for (const l of this.layers) {
+    const range = canopyRange.value = this.density < .5 ? .52 : this.density < .8 ? .74 : 1;
+    for (const [index,l] of this.layers.entries()) {
       // Trees behind the viewer must stay, because their long shadows can reach into the view
       const culled = l.culled;
       if (!culled && !moved && !force) continue;
-      const hit = l.field.near(this.lastX, this.lastZ, l.from, l.to, l.detail ? l.keep * this.density : l.keep, culled ? view : undefined);
+      const tree = index < this.treeLayers;
+      const from = tree && l.from ? (l.from+6)*range-6 : l.from;
+      const to = tree && l.to < 800 ? (l.to-6)*range+6 : l.to;
+      const hit = l.field.near(this.lastX, this.lastZ, from, to, l.detail ? l.keep * this.density : l.keep, culled ? view : undefined);
       l.scatter.fill(l.field.points, hit.picks, hit.count);
     }
   }

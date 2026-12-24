@@ -1,7 +1,8 @@
 import * as THREE from 'three/webgpu';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { T, type N } from '../gfx/tsl';
 import { U } from '../gfx/world-uniforms';
-import { mapTexture, twig } from '../gfx/assets';
+import { hasModel, mapTexture, model, twig } from '../gfx/assets';
 import { applyWet } from '../gfx/materials';
 import { LOOK, painted, PALETTE, rgb } from '../gfx/cel';
 import { softNoise3 } from '../gfx/noise-texture';
@@ -247,12 +248,15 @@ const occlusion = (): N => T.varying(T.attribute('occ', 'float'));
  * Dithered hand-over between detail levels. The pattern moves every frame, so the smoothing pass turns it into a blend.
  * Shadows switch in one step, because a pattern there would let sparks of sun through.
  */
+// Keep the shader transition and the CPU instance selection on the same distance scale.
+export const canopyRange = T.uniform(1);
 function crossfade(m: THREE.NodeMaterial, near: number | null, far: number | null): void {
   const d = T.varying(T.distance(T.attribute('iA', 'vec4').xz, U.eye.xz));
+  const range = d.div(canopyRange);
   const noise = T.interleavedGradientNoise(T.screenCoordinate.xy.add(U.dither));
   let keep: N = T.float(1).greaterThan(0), solid: N = keep;
-  if (far !== null) { keep = keep.and(T.smoothstep(far - 3, far + 3, d).lessThanEqual(noise)); solid = solid.and(d.lessThanEqual(far)); }
-  if (near !== null) { keep = keep.and(T.smoothstep(near - 3, near + 3, d).greaterThan(noise)); solid = solid.and(d.greaterThan(near)); }
+  if (far !== null) { keep = keep.and(T.smoothstep(far - 3, far + 3, range).lessThanEqual(noise)); solid = solid.and(range.lessThanEqual(far)); }
+  if (near !== null) { keep = keep.and(T.smoothstep(near - 3, near + 3, range).greaterThan(noise)); solid = solid.and(range.greaterThan(near)); }
   m.maskNode = keep;
   m.maskShadowNode = solid;
 }
@@ -304,31 +308,194 @@ export function woodMaterial(near: number | null, far: number | null): THREE.Nod
   return m;
 }
 
+// ---------------------------------------------------------------- loaded trees (norfolk pine & ginkgo)
+
+export type TreeModelId = 'norfolk_pine' | 'ginkgo';
+
+const LEAF_TINTS: Record<TreeModelId, [number[], number[]]> = {
+  norfolk_pine: [[0.76, 0.86, 0.78], [1.12, 1.06, 0.82]],
+  ginkgo: [[0.82, 0.74, 0.48], [1.18, 1.04, 0.68]],
+};
+
+// Extend each short bark mesh up to its separated crown. Keep the same bend at both LODs.
+// Merge into the bark batch so the stems share the tree shader, wind and shadows.
+function crownStem(base:THREE.BufferGeometry,id:TreeModelId,far:boolean){
+  const pine=id==='norfolk_pine', pieces=[base],rand=rng(pine?91:71);
+  const start=pine?5.7:3.94,top=pine?17.03:17.62;
+  const stem=(u:number)=>new THREE.Vector3(
+    pine?.275+.56*u:-.045+.2*Math.sin(u*5.2),lerp(start,top,u),
+    pine?.16+.29*u:-.045+.15*Math.sin(5*u)-.1*u);
+  const rod=(a:THREE.Vector3,b:THREE.Vector3,width:number,tip:number,sides:number)=>{
+    const axis=b.clone().sub(a);
+    const geo=new THREE.CylinderGeometry(tip,width,axis.length()+.035,sides,1,true);
+    geo.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0),axis.normalize()));
+    geo.translate((a.x+b.x)/2,(a.y+b.y)/2,(a.z+b.z)/2);
+    pieces.push(geo);
+  };
+  const radius=(t:number)=>(pine?.148:.099)*(1-t)+.014;
+  for(let i=0;i<6;i++)rod(stem(i/6),stem((i+1)/6),radius(i/6),radius((i+1)/6),far?4:7);
+  const count=pine?38:29;
+  for(let j=0;j<count;j++){
+    const u=pine?Math.floor(j/5)*.112+.055:j/count*.81;
+    const a=stem(u),angle=j*2.4+rand()*.3;
+    const length=(pine?2.9:1.61)*(1-u*.72)*(.6+rand()*.48);
+    const lift=(pine?.24:1.48)*(.65+rand()*.65)*(1-u*.4);
+    if(far && j%2)continue;
+    const v=new THREE.Vector3(Math.cos(angle)*length,lift,Math.sin(angle)*length);
+    rod(a,a.clone().add(v),.048*(1-u*.65),.006,far?3:4);
+  }
+  return mergeGeometries(pieces)!;
+}
+
+function unpackMesh(srcMesh: THREE.Mesh,id:TreeModelId): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  for (const key of ['position', 'normal', 'uv']) {
+    const src = srcMesh.geometry.getAttribute(key);
+    if (!src) continue;
+    const arr = new Float32Array(src.count * src.itemSize);
+    for (let i = 0; i < src.count; i++) for (let c = 0; c < src.itemSize; c++) arr[i * src.itemSize + c] = src.getComponent(i, c);
+    g.setAttribute(key, new THREE.BufferAttribute(arr, src.itemSize));
+  }
+  if (srcMesh.geometry.index) g.setIndex(Array.from(srcMesh.geometry.index.array));
+  else g.setIndex(Array.from({ length: g.getAttribute('position').count }, (_, i) => i));
+  g.applyMatrix4(srcMesh.matrixWorld);
+  const material=srcMesh.material as THREE.Material;
+  if(/^bark$/i.test(material.name))return crownStem(g,id,/lod1/i.test(srcMesh.name));
+  return g;
+}
+
+export function treeLOD(id: TreeModelId, lod: 0 | 1, near: number | null, far: number | null): { geometry: THREE.BufferGeometry; material: THREE.NodeMaterial }[] {
+  const out: { geometry: THREE.BufferGeometry; material: THREE.NodeMaterial }[] = [];
+  const tree = model(id);
+  tree.updateMatrixWorld(true);
+  const root = tree.getObjectByName(`lod${lod}`);
+  if (!root) return out;
+  const [lowTint, highTint] = LEAF_TINTS[id];
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const src = mesh.material as THREE.MeshStandardNodeMaterial;
+    const map = src.userData.map as THREE.Texture | undefined;
+    const normalMap = src.userData.normalMap as THREE.Texture | undefined;
+    const isLeaf = /leaf/i.test(src.name) || /leaf/i.test(mesh.name);
+    const geometry = unpackMesh(mesh,id);
+    const n = turnedNormal();
+    const applyNormal = (m: THREE.MeshStandardNodeMaterial) => {
+      if (!LOOK.cel && normalMap) {
+        const t = T.texture(normalMap, T.uv()).bias(U.mip).xyz.mul(2).sub(1);
+        const side = T.normalize(T.vec3(n.z, 0, n.x.negate()).add(T.vec3(0.001, 0, 0)));
+        const other = T.cross(n, side);
+        m.normalNode = T.transformNormalToView(T.normalize(n.add(side.mul(t.x).mul(0.8)).add(other.mul(t.y).mul(0.8)))).normalize();
+      } else {
+        m.normalNode = T.transformNormalToView(n).normalize();
+      }
+    };
+    if (isLeaf) {
+      const m = new THREE.MeshSSSNodeMaterial({ side: THREE.DoubleSide });
+      const base = map ? T.texture(map).bias(U.mip) : T.vec4(0.18, 0.28, 0.16, 1);
+      const tinted = base.rgb.mul(T.mix(T.vec3(...lowTint), T.vec3(...highTint), tint()));
+      const col = LOOK.cel
+        ? (id === 'ginkgo' ? tinted.mul(1.25) : needles().mul(base.rgb.dot(T.vec3(0.3, 0.6, 0.1)).mul(1.8).add(0.45)))
+        : tinted;
+      const wet = applyWet(col, T.float(0.72), 0.7);
+      m.colorNode = T.vec4(wet.color, base.a);
+      m.alphaTest = 0.43;
+      m.roughnessNode = wet.rough;
+      m.metalness = 0;
+      m.specularIntensity = 0.45;
+      m.positionNode = placed('tree');
+      applyNormal(m);
+      m.thicknessColorNode = col.mul(T.vec3(1.05, 1.12, 0.5));
+      m.thicknessDistortionNode = T.float(0.35);
+      m.thicknessAmbientNode = T.float(0.02);
+      m.thicknessAttenuationNode = T.float(0.5);
+      m.thicknessPowerNode = T.float(4);
+      m.thicknessScaleNode = T.float(1.4);
+      crossfade(m, near, far);
+      out.push({ geometry, material: m });
+    } else {
+      const m = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
+      const base = map ? T.texture(map).bias(U.mip).rgb : T.vec3(0.28, 0.24, 0.2);
+      const col = LOOK.cel ? painted((blur) => T.texture(map!, T.uv()).bias(blur).rgb, 4).mul(1.8) : base;
+      const wet = applyWet(col, T.float(0.85), 0.9);
+      m.colorNode = wet.color;
+      m.roughnessNode = wet.rough;
+      m.metalness = 0;
+      m.positionNode = placed('tree');
+      applyNormal(m);
+      crossfade(m, near, far);
+      out.push({ geometry, material: m });
+    }
+  });
+  return out;
+}
+
 // ---------------------------------------------------------------- billboards
 
-/** Photographs each species once, for trees too far away to need geometry. */
+export function loadedTreeIds(): TreeModelId[] {
+  return (['norfolk_pine', 'ginkgo'] as const).filter((id) => hasModel(id));
+}
+
+/** Photographs each tree species once, for trees too far away to need geometry. */
 export function bakeBillboards(renderer: THREE.WebGPURenderer): THREE.Texture {
-  const n = SPECIES.length;
+  const ids = loadedTreeIds();
+  const n = ids.length ? ids.length * 2 : SPECIES.length;
   const rt = new THREE.RenderTarget(256 * n, 512, {
     generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, type: THREE.UnsignedByteType, colorSpace: THREE.NoColorSpace,
   });
   const scene = new THREE.Scene();
   const cam = new THREE.OrthographicCamera(0, n, 1, 0, -10, 10);
-  SPECIES.forEach((s, i) => {
-    const { wood, leaf } = firGeometry(s, 0);
-    for (const [g, isLeaf] of [[wood, false], [leaf, true]] as const) {
-      const m = new THREE.MeshBasicNodeMaterial({ side: THREE.DoubleSide });
-      // Stored brightened and square-root encoded, to keep dark greens smooth in 8 bits
-      const c = isLeaf ? T.texture(boughMap()) : T.vec4(T.texture(mapTexture('bark', 'diff'), T.uv()).rgb.mul(0.8), 1);
-      m.colorNode = T.vec4(c.rgb.mul(occlusion()).mul(isLeaf ? T.vec3(0.8, 0.86, 0.66) : T.vec3(1)).mul(2).sqrt(), c.a);
-      m.alphaTest = 0.4;
-      m.toneMapped = false;
-      const mesh = new THREE.Mesh(g, m);
-      mesh.scale.set(2 / s.h, 1 / s.h, 1 / s.h); // each picture is half as wide as it is tall
-      mesh.position.set(i + 0.5, 0, 0);
-      scene.add(mesh);
-    }
-  });
+  if (ids.length) {
+    ids.forEach((id, k) => {
+      const tree = model(id);
+      tree.updateMatrixWorld(true);
+      const lod0 = tree.getObjectByName('lod0')!;
+      const bakedParts: { geometry: THREE.BufferGeometry; map?: THREE.Texture; isLeaf: boolean }[] = [];
+      lod0.traverse((o) => {
+        const srcMesh = o as THREE.Mesh;
+        if (!srcMesh.isMesh) return;
+        const srcMat = srcMesh.material as THREE.MeshStandardNodeMaterial;
+        bakedParts.push({
+          geometry: unpackMesh(srcMesh,id),
+          map: srcMat.userData.map as THREE.Texture | undefined,
+          isLeaf: /leaf/i.test(srcMat.name) || /leaf/i.test(srcMesh.name),
+        });
+      });
+      for (let j = 0; j < 2; j++) {
+        const tile = k * 2 + j;
+        const angle = j * (Math.PI / 2);
+        for (const part of bakedParts) {
+          const m = new THREE.MeshBasicNodeMaterial({ side: THREE.DoubleSide });
+          const c = part.map ? T.texture(part.map) : T.vec4(0.2, 0.25, 0.16, 1);
+          const shade = T.smoothstep(0, 18, T.positionGeometry.y).mul(0.35).add(0.65);
+          m.colorNode = T.vec4(c.rgb.mul(shade).mul(2).sqrt(), part.isLeaf ? c.a : T.float(1));
+          if (part.isLeaf) m.alphaTest = 0.43;
+          m.toneMapped = false;
+          const mesh = new THREE.Mesh(part.geometry, m);
+          mesh.rotation.y = angle;
+          mesh.scale.set(j ? 1/18 : 2/18, 1/18, j ? 2/18 : 1/18);
+          mesh.position.set(tile + 0.5, 0, 0);
+          scene.add(mesh);
+        }
+      }
+    });
+  } else {
+    SPECIES.forEach((s, i) => {
+      const { wood, leaf } = firGeometry(s, 0);
+      for (const [g, isLeaf] of [[wood, false], [leaf, true]] as const) {
+        const m = new THREE.MeshBasicNodeMaterial({ side: THREE.DoubleSide });
+        // Stored brightened and square-root encoded, to keep dark greens smooth in 8 bits
+        const c = isLeaf ? T.texture(boughMap()) : T.vec4(T.texture(mapTexture('bark', 'diff'), T.uv()).rgb.mul(0.8), 1);
+        m.colorNode = T.vec4(c.rgb.mul(occlusion()).mul(isLeaf ? T.vec3(0.8, 0.86, 0.66) : T.vec3(1)).mul(2).sqrt(), c.a);
+        m.alphaTest = 0.4;
+        m.toneMapped = false;
+        const mesh = new THREE.Mesh(g, m);
+        mesh.scale.set(2 / s.h, 1 / s.h, 1 / s.h); // each picture is half as wide as it is tall
+        mesh.position.set(i + 0.5, 0, 0);
+        scene.add(mesh);
+      }
+    });
+  }
   const tone = renderer.toneMapping;
   renderer.toneMapping = THREE.NoToneMapping;
   renderer.setClearColor(0x000000, 0);
@@ -338,7 +505,10 @@ export function bakeBillboards(renderer: THREE.WebGPURenderer): THREE.Texture {
   renderer.toneMapping = tone;
   scene.traverse((o) => {
     const m = o as THREE.Mesh;
-    if (m.isMesh) { m.geometry.dispose(); (m.material as THREE.Material).dispose(); }
+    if (m.isMesh) {
+      m.geometry.dispose();
+      (m.material as THREE.Material).dispose();
+    }
   });
   return rt.texture;
 }
@@ -349,8 +519,8 @@ export function billboardGeometry(): THREE.BufferGeometry {
   return g;
 }
 
-/** For billboards the instance scale is the tree height, and the yaw slot holds the species number. */
-export function billboardMaterial(tex: THREE.Texture, near: number): THREE.NodeMaterial {
+/** For billboards the instance scale is the tree height, and the yaw slot holds the species/tile number. */
+export function billboardMaterial(tex: THREE.Texture, near: number, tiles = SPECIES.length): THREE.NodeMaterial {
   const m = new THREE.MeshStandardNodeMaterial({ side: THREE.DoubleSide });
   const a = T.attribute('iA', 'vec4'), b = T.attribute('iB', 'vec4');
   const toCam = T.normalize(T.vec3(U.eye.x.sub(a.x), 0, U.eye.z.sub(a.z)));
@@ -361,7 +531,7 @@ export function billboardMaterial(tex: THREE.Texture, near: number): THREE.NodeM
     if (builder.needsPreviousData()) T.positionPrevious.assign(w);
     return w;
   })();
-  const u = T.uv(), st = T.vec2(u.x.add(T.varying(b.x)).div(SPECIES.length), u.y.oneMinus());
+  const u = T.uv(), st = T.vec2(u.x.add(T.varying(b.x)).div(tiles), u.y.oneMinus());
   const c = T.texture(tex, st).bias(U.mip);
   // Undo the encoding, and the darkening that empty neighbours cause in small mip levels
   const enc = c.rgb.div(T.max(c.a, 0.35));

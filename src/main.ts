@@ -49,7 +49,7 @@ function applySettings(): void {
 const play = () => { if (!input || !game) return; input.active = true; input.pressed.clear(); ui.show('play'); input.lock(); sound.resume(); };
 const pause = () => {
   if (!game || game.mode !== 'play') return;
-  game.mode = 'pause'; input!.active = false; input!.release(); sound.suspend(); ui.show('pause');
+  game.checkpoint(true); game.mode = 'pause'; input!.active = false; input!.release(); sound.suspend(); ui.show('pause');
 };
 let intro: Prologue | null = null;
 function startIntro():void {
@@ -79,9 +79,10 @@ addEventListener('keydown',e=>{
 });
 const ui = new UI(root, settings, look, {
   start: startIntro, skip: enterCabin,
+  continueRun: () => { if(game) { void sound.start(); game.restore(); play(); } },
   resume: () => { if (game) game.mode = 'play'; play(); },
   restart: () => { void sound.start(); game?.begin(); play(); },
-  title: () => { if (!game) return; game.reset(); game.mode = 'title'; input!.active = false; sound.resume(); ui.show('title'); },
+  title: () => { if (!game) return; game.reset(); game.mode = 'title'; game.weather(.47); input!.active = false; sound.resume(); ui.show('title'); },
   change: (s) => { Object.assign(settings, s); applySettings(); },
   // From here on the choice counts, not the address, however the page is loaded again
   look: (chosen) => {
@@ -185,6 +186,7 @@ async function boot(): Promise<void> {
   const preview = query.get('view');
   if (preview === 'intro') startIntro();
   else if (preview === 'face' || preview === 'shoulder' || preview === 'hand' || preview === 'first') {
+    g.preview=true;
     g.mode = 'play';
     player.place(10, layout.height(10,14.5)+.04,14.5,.68);
     player.pitch = -.12;
@@ -196,7 +198,7 @@ async function boot(): Promise<void> {
     g.weather(.32);
     input.active = true;
     ui.show('play');
-  } else if (frozen) { pose(shot); g.update(3); g.update(1); draw(0.016, true); ui.show('play'); } else { g.mode = 'title'; ui.show('title'); }
+  } else if (frozen) { pose(shot); g.update(3); g.update(1); draw(0.016, true); ui.show('play'); } else { g.mode = 'title'; g.weather(.47); ui.show('title'); }
   document.body.classList.add('ready');
 
   const debug = query.has('debug'), gl = (renderer.backend as unknown as { gl: WebGL2RenderingContext }).gl;
@@ -219,8 +221,9 @@ async function boot(): Promise<void> {
       cam.translateY(.83);
       cam.translateZ(.55);
     }
-    draw(dt);
-    if (g.mode === 'play' || g.mode === 'title') p.adapt(ms);
+    // Leave the frozen backdrop in place while the player reads or tunes.
+    if (!g.reading || g.mode==='pause' || quality!==settings.quality) draw(dt);
+    if (!g.reading && (g.mode === 'play' || g.mode === 'title')) p.adapt(ms);
     average += (ms - average) * 0.05;
     if (debug && now - shown > 250) {
       shown = now;
@@ -231,6 +234,7 @@ async function boot(): Promise<void> {
   renderer.setAnimationLoop(frame);
 
   addEventListener('resize', () => p.resize());
+  addEventListener('pagehide',()=>g.checkpoint(true));
   document.addEventListener('visibilitychange', () => { if (document.hidden) { if (g.mode === 'play') pause(); else sound.suspend(); } else if (g.mode !== 'pause') sound.resume(); });
   canvas.addEventListener('webglcontextlost', (e) => {
     e.preventDefault();

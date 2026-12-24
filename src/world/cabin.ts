@@ -153,6 +153,38 @@ export function buildCabin(b: Builder): Cabin {
   for (const x of [0.52, 1.88]) b.box(dark, 0.04, 0.3, 0.75, x, -0.3, P1 + 0.24, { rx: 0.5 });
   b.solid(1.4, 0.1, 1.2, 1.2, -0.27, P1 + 0.42, { rx: 0.5 });
 
+  // Ridge aerial and the two porcelain stand-offs that take the feed down to the desk.
+  const porcelain=plain(0xe5d7bc,.34), wire=plain(0x25211c,.7,.35);
+  b.rod(iron,.039,[-1.42,3.76,0],[-1.42,6.72,0],10,.019);
+  for(let i=0;i<4;i++){
+    const y=5.55+i*.32, span=1.06-i*.16;
+    b.rod(iron,.017,[-1.42-span,y,.02],[-1.42+span,y,.02],7);
+    b.rod(porcelain,.043,[-1.42,y-.042,0],[-1.42,y+.042,0]);
+  }
+  for(const x of [-3.28,.58]) b.rod(wire,.006,[x,3.96,0],[-1.42,5.3,0],4);
+  for(const x of [-1.49,-1.36]){
+    b.rod(wire,.009,[x,5.3,-.04],[x,4,-.07],5);
+    b.rod(wire,.009,[x,4,-.07],[x,2.61,-2.77],5);
+    b.rod(wire,.009,[x,2.61,-2.77],[x,1.4,-2.7],5);
+  }
+  // Sheltered hand-painted number board and hooded amber work light.
+  b.box(iron,1.00,.47,.04,2.27,1.54,2.72,{bevel:.014});
+  group.add(decal(.97,.44,[2.27,F+1.54,2.744],[0,0,0],(g,w,h)=>{
+    g.fillStyle='#13292b';g.fillRect(0,0,w,h);g.strokeStyle='#e6d2ab';g.lineWidth=8;g.strokeRect(17,17,w-34,h-34);
+    g.fillStyle='#e6d2ab';g.textAlign='center';g.font='bold 80px "B612 Mono"';g.fillText('LAST LIGHT',w/2,h*.34);
+    g.font='bold 174px Georgia';g.fillText('07',w/2,h*.78);
+    for(const x of [44,w-44])for(const y of [44,h-44]){g.beginPath();g.arc(x,y,9,0,7);g.fill()}
+  }));
+  b.rod(iron,.026,[2.46,2.27,2.64],[2.46,2.27,3.15]);
+  b.rod(iron,.022,[2.46,2.27,3.15],[2.46,2.15,3.15]);
+  b.rod(iron,.195,[2.46,2.09,3.15],[2.46,2.19,3.15],20,.05);
+  b.rod(iron,.075,[2.46,1.95,3.15],[2.46,1.97,3.15],16);
+  for(let i=0;i<6;i++){
+    const x=2.46+.075*Math.cos(i*Math.PI/3),z=3.15+.075*Math.sin(i*Math.PI/3);
+    b.rod(iron,.005,[x,1.96,z],[x,2.12,z],4);
+  }
+  const bulb=new THREE.MeshStandardNodeMaterial({color:0xfdde9c,emissive:0xffad42,emissiveIntensity:6});
+  b.rod(bulb,.064,[2.46,1.96,3.15],[2.46,2.1,3.15],16);
   // Stove pipe
   b.rod(iron, 0.065, [2.38, 0.8, -1.95], [2.38, WALL + 1.75, -1.95], 16);
   b.add(iron, new THREE.ConeGeometry(0.16, 0.12, 16), 2.38, WALL + 1.86, -1.95);

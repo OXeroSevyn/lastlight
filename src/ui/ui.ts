@@ -3,12 +3,14 @@ import '@fontsource/b612/700.css';
 import '@fontsource/b612-mono/400.css';
 import '@fontsource/b612-mono/700.css';
 import './ui.css';
+import './station.css';
+import { hasCheckpoint } from '../game/checkpoint';
 import type { Look } from '../gfx/cel';
 
 export type Quality = 'low' | 'medium' | 'high';
 export interface Settings { sensitivity: number; volume: number; quality: Quality; look: Look; fov: number; bob: boolean }
 export type Screen = 'intro' | 'loading' | 'title' | 'play' | 'pause' | 'won' | 'lost' | 'unsupported';
-export interface Actions { skip(): void; start(): void; resume(): void; restart(): void; title(): void; change(s: Settings): void; look(chosen: Look): void }
+export interface Actions { continueRun(): void; skip(): void; start(): void; resume(): void; restart(): void; title(): void; change(s: Settings): void; look(chosen: Look): void }
 
 const KEY = 'last-light-station';
 const QUALITIES: readonly Quality[] = ['low', 'medium', 'high'];
@@ -72,6 +74,8 @@ export class UI {
   private readonly storyLine = el('p','story-line');
   private readonly storyLabel = el('p','story-label');
   private readonly curtain = el('div','curtain');
+  private readonly continueButton: HTMLButtonElement;
+  private readonly controlsButton: HTMLButtonElement;
   private readonly titleKeys: HTMLElement;
   private readonly titleSide = el('div', 'side');
   private readonly titleToggle: HTMLButtonElement;
@@ -127,14 +131,30 @@ export class UI {
     // Title: the station's nameboard above, the working plate below, the scene between them.
     this.form = this.buildSettings();
     this.titleKeys = this.buildKeys();
-    const start = button('Start', 'primary', () => on.start());
+    const start = button('New game', 'primary', () => on.start());
+    this.continueButton = button('Continue', 'continue', () => on.continueRun());
+    this.controlsButton = button('Controls','',()=> {
+      const open = this.controlsButton.ariaExpanded !== 'true';
+      this.titleSettings(false);
+      if(open) {
+        this.controlsButton.ariaExpanded='true';
+        this.controlsButton.textContent='Close controls';
+        this.titleSide.hidden=false;
+      }
+    });
     this.titleToggle = button('Settings', '', () => this.titleSettings(this.titleToggle.ariaExpanded !== 'true'));
     this.titleSide.id = 'ui-title-side';
     this.titleToggle.setAttribute('aria-controls', this.titleSide.id);
     const title = el('section', 'title',
-      el('header', 'plate board', el('h1', '', 'Last Light Station'),
-        el('p', '', 'A storm is coming over the ridge. Restart three relays and send one message before it arrives.')),
-      el('div', 'plate dock', el('div', 'buttons', start, this.titleToggle), this.titleSide));
+      el('div','masthead',el('i','live'), 'VALLEY CONTROL',el('b','',' / '),' SECTOR 07'),
+      el('header','wordmark',el('div','sigil'),el('h1','','Last Light', el('span','','Station')),
+        el('p','','Six years after you buried your father, his voice came through the radio.')),
+      el('div','mainMenu',this.continueButton,start,el('div','options',this.controlsButton,this.titleToggle)),
+      this.titleSide,el('footer','band',el('span','','05:12'),el('i'),el('span','','87.6 MHz')));
+    title.querySelector('.sigil')!.innerHTML = `<svg viewBox="0 0 168 68" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+      <path d="M0 55h27l16-11 8 4 16-15 13 9 4-25 5 27 12-8 9 9 10-4 20 14h28M33 60h102M56 65h56M80 42l8-6-6-6M67 33l-6 14-4-3-9 9M101 36l7 14 4-3 8 6"/>
+      <circle cx="84" cy="14" r="2.6" fill="currentColor"/><path d="M77 7q-6 7 0 14M91 7q6 7 0 14M72 3q-10 11 0 22M96 3q10 11 0 22"/>
+      <path d="M8 55l5-9h-3l5-10 5 10h-3l5 9M143 55l5-9h-3l5-10 5 10h-3l5 9" fill="currentColor"/></svg>`;
 
     // Pause
     const resume = button('Resume', 'primary', () => on.resume());
@@ -209,8 +229,11 @@ export class UI {
 
   show(screen: Screen): void {
     this.screen = screen;
+    this.continueButton.hidden = !hasCheckpoint();
+    this.continueButton.classList.toggle('primary',!this.continueButton.hidden);
+    this.main.title!.classList.toggle('primary',this.continueButton.hidden);
     const active = screen === 'won' || screen === 'lost' ? 'end' : screen;
-    if (screen === 'won' || screen === 'lost') this.endHead.textContent = ENDINGS[screen];
+    if (screen === 'won' || screen === 'lost') this.endHead.textContent = this.ending || ENDINGS[screen];
     if (screen === 'pause') this.pauseSide.append(this.form);
     this.noteLook();
     this.titleSettings(false);
@@ -227,7 +250,7 @@ export class UI {
       this.thaw();
     } else {
       this.hold();
-      this.main[screen]?.focus();
+      (screen==='title' && !this.continueButton.hidden ? this.continueButton : this.main[screen])?.focus();
     }
   }
 
@@ -306,7 +329,9 @@ export class UI {
     this.carryEl.textContent = `Carrying ${items.join(', ')}` + (held ? `  ·  [Q] Drop${items.length > 1 ? ' '+held : ''}` : '');
   }
 
-  end(kind: 'won' | 'lost', lines: string[]): void {
+  private ending='';
+  end(kind: 'won' | 'lost', lines: string[], title=''): void {
+    this.ending=title;
     this.endHead.textContent = ENDINGS[kind];
     this.endText.replaceChildren(...lines.map(l => el('p', '', l)));
   }
@@ -351,7 +376,14 @@ export class UI {
     if (this.screen === 'play') this.thaw();
   }
 
+  private reading=false;
+  fieldPause(value:boolean){
+    this.reading=value;
+    if(value)this.hold();else if(this.screen==='play')this.thaw();
+  }
+
   private thaw(): void {
+    if(this.reading)return;
     const s = this.step;
     if (!s || s.timer) return;
     s.since = performance.now();
@@ -379,6 +411,9 @@ export class UI {
   // Menus
 
   private titleSettings(open: boolean): void {
+    this.controlsButton.ariaExpanded = 'false';
+    this.controlsButton.textContent = 'Controls';
+    this.titleSide.hidden = !open;
     this.titleToggle.ariaExpanded = `${open}`;
     this.titleToggle.textContent = open ? 'Close settings' : 'Settings';
     if (open || this.titleSide.firstChild !== this.titleKeys) this.titleSide.replaceChildren(open ? this.form : this.titleKeys);
@@ -391,7 +426,7 @@ export class UI {
     this.confirm.hidden = !what;
     this.restart.hidden = this.leave.hidden = !!what;
     if (what) {
-      this.confirmText.textContent = what === 'restart' ? 'Restart from the cabin? This run will be lost.' : 'Leave for the title screen? This run will be lost.';
+      this.confirmText.textContent = what === 'restart' ? 'Restart from the cabin? Your checkpoint will be replaced.' : 'Return to the title? Continue restores your latest checkpoint.';
       this.confirmYes.textContent = what === 'restart' ? 'Restart' : 'Leave';
       this.confirm.querySelector<HTMLElement>('button:last-child')!.focus();
     } else if (from && this.screen === 'pause') (from === 'restart' ? this.restart : this.leave).focus();
@@ -401,7 +436,7 @@ export class UI {
     const list = el('ul', 'keys');
     list.ariaLabel = 'Controls';
     for (const [key, what] of [['WASD', 'Move'], ['Mouse', 'Look / orbit at rest'], ['Shift', 'Run'], ['Space', 'Jump'],
-      ['C', 'Crouch'], ['E', 'Use'], ['Q', 'Grab / drop'], ['F', 'Lantern'], ['V', 'Switch view'], ['Esc', 'Pause']]) list.append(el('li', '', el('kbd', '', key), what));
+      ['C', 'Crouch'], ['E', 'Use'], ['Q', 'Grab / drop'], ['F', 'Lantern'], ['V', 'Switch view'], ['M', 'Trail map'], ['1–3', 'Track relay'], ['R', 'Receiver'], ['H','Hide guide'], ['Esc', 'Pause']]) list.append(el('li', '', el('kbd', '', key), what));
     return list;
   }
 

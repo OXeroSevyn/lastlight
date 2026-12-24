@@ -22,6 +22,8 @@ export class Technician {
   private mixer!: T.AnimationMixer;
   private actions: Record<string,T.AnimationAction> = {};
   private saved = new Map<T.Bone,T.Quaternion>();
+  private wasGrounded = true;
+  private landHold = 0;
   readonly mouth = new T.Object3D();
   private socket = new T.Object3D();
 
@@ -73,7 +75,12 @@ export class Technician {
     this.mouth.position.copy(head.worldToLocal(new T.Vector3(0,1.625,.165)));
     this.mixer = new T.AnimationMixer(body);
     for (const clip of animations) {
-      this.actions[clip.name] = this.mixer.clipAction(clip).setEffectiveWeight(clip.name==='idle'?1:0).play();
+      const action = this.mixer.clipAction(clip).setEffectiveWeight(clip.name==='idle'?1:0);
+      if (clip.name==='jump') {
+        action.setLoop(T.LoopOnce,1);
+        action.clampWhenFinished = true;
+      }
+      this.actions[clip.name] = action.play();
     }
     for (const name of ['LeftArm','LeftForeArm','LeftHand','RightArm','RightForeArm','RightHand','RightUpLeg','LeftUpLeg','RightLeg','LeftLeg']) {
       const bone = this.joints.get(name)!.bone;
@@ -95,15 +102,52 @@ export class Technician {
     // Restore mixer output before applying the next frame's grip overrides.
     for(const [bone,rotation] of this.saved) bone.quaternion.copy(rotation);
     const moving = p.speed>.09;
-    const state = p.crouched ? 'crouch' : !moving ? 'idle' : p.sprinting ? 'sprint' : 'walk';
+    const jump = this.actions.jump;
+    if (this.wasGrounded && !p.grounded && jump) {
+      jump.reset().play();
+      this.landHold = 0;
+    } else if (!this.wasGrounded && p.grounded) {
+      this.landHold = .22;
+    }
+    this.wasGrounded = p.grounded;
+    if (this.landHold>0) this.landHold = Math.max(0,this.landHold-dt);
+
+    let state = 'idle';
+    if (!p.grounded && p.airTime>.03 && jump) {
+      state = 'jump';
+    } else if (p.crouched) {
+      state = 'crouch';
+    } else if (moving) {
+      if (Math.abs(p.strafe) > Math.abs(p.forward)*1.15) {
+        const left = p.strafe < 0;
+        state = p.sprinting ? (left ? 'left_strafe' : 'right_strafe') : (left ? 'left_strafe_walk' : 'right_strafe_walk');
+      } else {
+        state = p.sprinting ? 'sprint' : 'walk';
+      }
+    } else if (this.landHold>0 && jump) {
+      state = 'jump';
+    } else if (Math.abs(p.turnRate)>.45) {
+      const left = p.turnRate > 0;
+      state = Math.abs(p.turnRate)>2.4 ? (left ? 'left_turn' : 'right_turn') : (left ? 'left_turn_90' : 'right_turn_90');
+    }
+
     const alpha = 1-Math.exp(-dt*14);
     for(const [name,action] of Object.entries(this.actions)) {
       const target = name===state ? 1 : 0;
       action.setEffectiveWeight(T.MathUtils.lerp(action.weight,target,alpha));
     }
     this.actions.walk.timeScale = (p.backwards?-1:1)*p.speed/1.83;
-    this.actions.sprint.timeScale = p.speed/4.26;
+    this.actions.sprint.timeScale = p.speed/4.48;
+    if (this.actions.left_strafe_walk) this.actions.left_strafe_walk.timeScale = p.speed/1.77;
+    if (this.actions.right_strafe_walk) this.actions.right_strafe_walk.timeScale = p.speed/1.77;
+    if (this.actions.left_strafe) this.actions.left_strafe.timeScale = p.speed/4.63;
+    if (this.actions.right_strafe) this.actions.right_strafe.timeScale = p.speed/4.63;
+    const turnScale = Math.max(.7,Math.min(2,Math.abs(p.turnRate)/1.8));
+    for (const k of ['left_turn_90','right_turn_90','left_turn','right_turn']) {
+      if (this.actions[k]) this.actions[k].timeScale = turnScale;
+    }
     this.mixer.update(dt);
+    if (!p.grounded && jump && jump.time>.58) jump.time = .58;
     for(const [bone,rotation] of this.saved) rotation.copy(bone.quaternion);
     if(p.crouched && moving) {
       const stride = Math.sin(p.phase)*Math.min(1,p.speed)*.27;
