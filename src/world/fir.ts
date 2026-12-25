@@ -1,5 +1,4 @@
 import * as THREE from 'three/webgpu';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { T, type N } from '../gfx/tsl';
 import { U } from '../gfx/world-uniforms';
 import { hasModel, mapTexture, model, twig } from '../gfx/assets';
@@ -317,37 +316,7 @@ const LEAF_TINTS: Record<TreeModelId, [number[], number[]]> = {
   ginkgo: [[0.82, 0.74, 0.48], [1.18, 1.04, 0.68]],
 };
 
-// Extend each short bark mesh up to its separated crown. Keep the same bend at both LODs.
-// Merge into the bark batch so the stems share the tree shader, wind and shadows.
-function crownStem(base:THREE.BufferGeometry,id:TreeModelId,far:boolean){
-  const pine=id==='norfolk_pine', pieces=[base],rand=rng(pine?91:71);
-  const start=pine?5.7:3.94,top=pine?17.03:17.62;
-  const stem=(u:number)=>new THREE.Vector3(
-    pine?.275+.56*u:-.045+.2*Math.sin(u*5.2),lerp(start,top,u),
-    pine?.16+.29*u:-.045+.15*Math.sin(5*u)-.1*u);
-  const rod=(a:THREE.Vector3,b:THREE.Vector3,width:number,tip:number,sides:number)=>{
-    const axis=b.clone().sub(a);
-    const geo=new THREE.CylinderGeometry(tip,width,axis.length()+.035,sides,1,true);
-    geo.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0),axis.normalize()));
-    geo.translate((a.x+b.x)/2,(a.y+b.y)/2,(a.z+b.z)/2);
-    pieces.push(geo);
-  };
-  const radius=(t:number)=>(pine?.148:.099)*(1-t)+.014;
-  for(let i=0;i<6;i++)rod(stem(i/6),stem((i+1)/6),radius(i/6),radius((i+1)/6),far?4:7);
-  const count=pine?38:29;
-  for(let j=0;j<count;j++){
-    const u=pine?Math.floor(j/5)*.112+.055:j/count*.81;
-    const a=stem(u),angle=j*2.4+rand()*.3;
-    const length=(pine?2.9:1.61)*(1-u*.72)*(.6+rand()*.48);
-    const lift=(pine?.24:1.48)*(.65+rand()*.65)*(1-u*.4);
-    if(far && j%2)continue;
-    const v=new THREE.Vector3(Math.cos(angle)*length,lift,Math.sin(angle)*length);
-    rod(a,a.clone().add(v),.048*(1-u*.65),.006,far?3:4);
-  }
-  return mergeGeometries(pieces)!;
-}
-
-function unpackMesh(srcMesh: THREE.Mesh,id:TreeModelId): THREE.BufferGeometry {
+function unpackMesh(srcMesh: THREE.Mesh): THREE.BufferGeometry {
   const g = new THREE.BufferGeometry();
   for (const key of ['position', 'normal', 'uv']) {
     const src = srcMesh.geometry.getAttribute(key);
@@ -359,8 +328,6 @@ function unpackMesh(srcMesh: THREE.Mesh,id:TreeModelId): THREE.BufferGeometry {
   if (srcMesh.geometry.index) g.setIndex(Array.from(srcMesh.geometry.index.array));
   else g.setIndex(Array.from({ length: g.getAttribute('position').count }, (_, i) => i));
   g.applyMatrix4(srcMesh.matrixWorld);
-  const material=srcMesh.material as THREE.Material;
-  if(/^bark$/i.test(material.name))return crownStem(g,id,/lod1/i.test(srcMesh.name));
   return g;
 }
 
@@ -378,7 +345,7 @@ export function treeLOD(id: TreeModelId, lod: 0 | 1, near: number | null, far: n
     const map = src.userData.map as THREE.Texture | undefined;
     const normalMap = src.userData.normalMap as THREE.Texture | undefined;
     const isLeaf = /leaf/i.test(src.name) || /leaf/i.test(mesh.name);
-    const geometry = unpackMesh(mesh,id);
+    const geometry = unpackMesh(mesh);
     const n = turnedNormal();
     const applyNormal = (m: THREE.MeshStandardNodeMaterial) => {
       if (!LOOK.cel && normalMap) {
@@ -456,7 +423,7 @@ export function bakeBillboards(renderer: THREE.WebGPURenderer): THREE.Texture {
         if (!srcMesh.isMesh) return;
         const srcMat = srcMesh.material as THREE.MeshStandardNodeMaterial;
         bakedParts.push({
-          geometry: unpackMesh(srcMesh,id),
+          geometry: unpackMesh(srcMesh),
           map: srcMat.userData.map as THREE.Texture | undefined,
           isLeaf: /leaf/i.test(srcMat.name) || /leaf/i.test(srcMesh.name),
         });
