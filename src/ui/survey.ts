@@ -1,4 +1,4 @@
-import { TRAILS, STREAM, BRIDGE, height, SHED, CAMP, CACHE, RELAY_A, RELAY_B, RELAY_C, PLAY } from '../world/layout';
+import { TRAILS, STREAM, BRIDGE, height, SHED, CAMP, CACHE, RELAY_A, RELAY_B, RELAY_C, PLAY, PIER, LAKE, shore } from '../world/layout';
 import { rng } from '../world/noise';
 import { relays, type RelayKey } from '../game/checkpoint';
 
@@ -25,16 +25,22 @@ function survey(){
   }
   g.putImageData(img,0,0);
   g.strokeStyle='#cde5cf25';g.lineWidth=1;
-  for(let i=-125;i<=125;i+=25){
+  for(let i=-250;i<=250;i+=50){
     g.beginPath();g.moveTo(px(i),0);g.lineTo(px(i),size);g.moveTo(0,px(i));g.lineTo(size,px(i));g.stroke();
   }
   function path(pts:number[][],color:string,width:number){
     g.beginPath();for(const [x,z] of pts)g.lineTo(px(x),px(z));
     g.lineWidth=width;g.strokeStyle=color;g.stroke();
   }
-  path(STREAM,'#112d39',24);path(STREAM,'#588896',15);path(STREAM,'#a3d4ce88',2);
+  path(STREAM,'#112d39',12);path(STREAM,'#588896',8);path(STREAM,'#a3d4ce88',1);
+  for(let y=625;y<900;y++)for(let x=260;x<665;x++){
+    const d=shore((x-480)/scale,(y-480)/scale);
+    if(d>0)continue;
+    g.fillStyle=d>-.9?'#bad4c7':d>-4?'#5b979b':d>-10?'#397581':'#285769';
+    g.fillRect(x,y,1,1);
+  }
   g.lineCap='round';
-  for(const pts of TRAILS){path(pts,ink,7);path(pts,'#decca0',3)}
+  for(const pts of TRAILS){path(pts,ink,5);path(pts,'#decca0',2)}
   g.save();g.translate(px(BRIDGE.x),px(BRIDGE.z));g.rotate(.46);
   g.fillStyle=ink;g.fillRect(-19,-9,38,18);g.fillStyle=chalk;g.fillRect(-18,-6,36,4);g.fillRect(-18,2,36,4);g.restore();
   g.strokeStyle='#efd6a57a';g.setLineDash([4,10]);g.strokeRect(60,60,840,840);g.setLineDash([]);
@@ -60,12 +66,14 @@ export class Survey {
       g.strokeText(name,x,y);g.fillStyle=color;g.fillText(name,x,y);
     }
     g.setLineDash([5,9]);g.strokeStyle=gold;g.lineWidth=3;g.beginPath();g.moveTo(px(player.x),px(player.z));g.lineTo(px(goal.x),px(goal.z));g.stroke();g.setLineDash([]);
-    for(const [spot,name,dy] of [[SHED,'Tool shed',41],[CACHE,'North cache',-24],[CAMP,'Camp',41],[{x:0,z:0},'Station',-30]] as const){
+    for(const [spot,name,dy] of [[SHED,'Tool shed',44],[CACHE,'North cache',-24],[CAMP,'Camp',38],[{x:0,z:0},'Station',-30]] as const){
       const x=px(spot.x),y=px(spot.z);
       g.fillStyle=chalk;g.beginPath();g.moveTo(x-12,y);g.lineTo(x,y-12);g.lineTo(x+12,y);g.lineTo(x+10,y+10);g.lineTo(x-10,y+10);g.fill();
       label(spot,name,dy);
     }
-    label(BRIDGE,'Bridge',40);
+    label({x:BRIDGE.x-13,z:BRIDGE.z},'Bridge',37);
+    label({x:LAKE.x+10,z:LAKE.z},'MIRROR LAKE',9);
+    point(PIER,6,gold,true);label({x:PIER.x+22,z:PIER.z},'Pier',-9,gold);
     relays.forEach((k,i)=>{
       const p=[RELAY_A,RELAY_B,RELAY_C][i],color=relay[k]===2?mint:chalk;
       point(p,22,ink,true);point(p,21,color);

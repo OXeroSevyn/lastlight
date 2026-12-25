@@ -5,12 +5,12 @@ import { groundArrays } from '../gfx/assets';
 import { flat, LOOK, PALETTE, rgb } from '../gfx/cel';
 import { rockRelief, softNoise } from '../gfx/noise-texture';
 import { clamp, fbm, smooth } from './noise';
-import { height, rockiness, SPOTS, streamDistance, trailDistance } from './layout';
+import { PLAY, shore, height, rockiness, SPOTS, streamDistance, trailDistance } from './layout';
 
-const MASK_HALF = 132;
-const SHADE = 264;
+const MASK_HALF = PLAY+10;
+const SHADE = MASK_HALF*2;
 
-/** Trail, stream bed, tree shade and rock, painted once at 25 cm. */
+/** Trail, stream bed, tree shade and rock, painted once at roughly half-metre intervals. */
 const maskTexture = new THREE.DataTexture(new Uint8Array(4), 1, 1);
 let shade = new Float32Array(SHADE * SHADE);
 
@@ -35,7 +35,7 @@ function buildMask(): void {
     let trail = 1 - smooth(0.35, 1.5, trailDistance(x, z) + wob * 0.55);
     for (const s of SPOTS) trail = Math.max(trail, (1 - smooth(0.45, 1.05, (Math.hypot(x - s.x, z - s.z) + wob * 1.6) / s.r)) * 0.8);
     data[k] = trail * 255;
-    data[k + 1] = (1 - smooth(1.6, 4.4, streamDistance(x, z) + wob * 1.3)) * 255;
+    data[k + 1] = (1 - smooth(1.6, 4.4, Math.min(streamDistance(x, z),shore(x,z)) + wob * 1.3)) * 255;
     const sx = clamp(Math.floor(x + MASK_HALF), 0, SHADE - 2), sz = clamp(Math.floor(z + MASK_HALF), 0, SHADE - 2);
     const u = clamp(x + MASK_HALF - sx, 0, 1), v = clamp(z + MASK_HALF - sz, 0, 1), s = sz * SHADE + sx;
     data[k + 2] = clamp((shade[s] * (1 - u) + shade[s + 1] * u) * (1 - v) + (shade[s + SHADE] * (1 - u) + shade[s + SHADE + 1] * u) * v, 0, 1) * 255;
@@ -74,10 +74,10 @@ export function buildTerrain(): THREE.Group {
   };
   // Walkable ground on a 1 m grid whose cells grow outward
   const axis: number[] = [];
-  for (let i = -132; i <= 132; i++) axis.push(i);
-  for (let step = 1.15, p = 132; p < 440; step = Math.min(9, step * 1.1)) { p += step; axis.push(p); axis.unshift(-p); }
+  for (let i = -MASK_HALF; i <= MASK_HALF; i++) axis.push(i);
+  for (let step = 1.15, p = MASK_HALF; p < 440; step = Math.min(9, step * 1.1)) { p += step; axis.push(p); axis.unshift(-p); }
   const n = axis.length;
-  add(gridGeometry(n, n, (i, j) => [axis[i], axis[j]], () => 0), 'terrain', n, n, 5, 5);
+  add(gridGeometry(n, n, (i, j) => [axis[i], axis[j]], () => 0), 'terrain', n, n, 9, 9);
   // Mountains as a ring, evenly detailed in every direction. The inner edge dips under the grid above.
   const around = 720, rings = 84;
   add(gridGeometry(around + 1, rings, (i, j) => {

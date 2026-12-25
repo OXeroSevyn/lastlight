@@ -6,8 +6,9 @@ import { LOOK, PALETTE, PLANT, rgb } from '../gfx/cel';
 import { parts } from '../gfx/assets';
 import { canopyRange, bakeBillboards, billboardGeometry, billboardMaterial, firGeometry, leafMaterial, loadedTreeIds, SPECIES, treeLOD, type TreeModelId, woodMaterial } from './fir';
 import { clamp, fbm, lerp, rng, smooth } from './noise';
-import { BRIDGE, clearing, forest, height, PLAY, rockiness, slope, streamDistance, trailDistance } from './layout';
+import { shore, PIER, BRIDGE, clearing, forest, height, PLAY, rockiness, slope, streamDistance, trailDistance } from './layout';
 import { placed, PointField, Scatter, STRIDE, tint, turnedNormal } from './scatter';
+import { meadowPoints, meadowBlades, meadowMaterial } from './meadow';
 import { canopyShade } from './terrain';
 
 export interface TreeBody { x: number; y: number; z: number; r: number; h: number }
@@ -56,8 +57,8 @@ export class Vegetation {
       return true;
     };
     // Walkable area and the thick wall of trees around it
-    for (let i = 0; i < 26000; i++) {
-      const x = (r() * 2 - 1) * 150, z = (r() * 2 - 1) * 150, f = forest(x, z), edge = Math.max(Math.abs(x), Math.abs(z)) > PLAY;
+    for (let i = 0; i < 82000; i++) {
+      const x = (r() * 2 - 1) * (PLAY+28), z = (r() * 2 - 1) * (PLAY+28), f = forest(x, z), edge = Math.max(Math.abs(x), Math.abs(z)) > PLAY;
       if (r() > f * (edge ? 0.34 : 0.13)) continue;
       const roll = r(), sp = roll < 0.36 ? 0 : roll < 0.68 ? 1 : roll < 0.95 ? 2 : 3;
       if (!free(x, z, sp === 2 ? 1.7 : 2.9)) continue;
@@ -83,8 +84,8 @@ export class Vegetation {
     }
     // Forest beyond the walkable area, only ever seen as billboards
     for (let i = 0; i < 60000; i++) {
-      const a = r() * Math.PI * 2, d = 150 + Math.pow(r(), 1.25) * 640, x = Math.cos(a) * d, z = Math.sin(a) * d;
-      if (Math.max(Math.abs(x), Math.abs(z)) < 150) continue;
+      const a = r() * Math.PI * 2, d = PLAY+28 + Math.pow(r(), 1.25) * 640, x = Math.cos(a) * d, z = Math.sin(a) * d;
+      if (Math.max(Math.abs(x), Math.abs(z)) < PLAY+28) continue;
       const y = height(x, z);
       if (y > 250 + fbm(x / 60, z / 60, 2, 5) * 50 || slope(x, z) > 0.32) continue;
       if (fbm(x / 70, z / 70, 3, 44) < -0.3 || r() > 0.24 * (1 - d / 1100)) continue;
@@ -101,6 +102,16 @@ export class Vegetation {
   }
 
   build(renderer: THREE.WebGPURenderer): void {
+    // Keep a recognizable cluster on the small island even at billboard distance.
+    if(loadedTreeIds().includes('norfolk_pine')){
+      const cluster=[[-56,175,.56],[-53,170,.73],[-48,174,.98],[-44,170,.61],[-42,175,.44],[-52,177,.42]];
+      for(const [x,z,s] of cluster){
+        this.modelPoints.norfolk_pine.push(x,height(x,z)-.24,z,s,s*9,.35,s*4,.02);
+        this.modelTiles.norfolk_pine.push(x&1);
+        this.shade.push({x,z,r:s*5,k:.45});
+        this.trees.push({x,y:height(x,z),z,r:.28*s,h:18*s});
+      }
+    }
     this.buildTrees(renderer);
     this.treeLayers = this.layers.length;
     this.buildStones();
@@ -219,15 +230,17 @@ export class Vegetation {
       this.shade.push({ x, z, r: (b.max.x - b.min.x) * s * 0.75 + 0.5, k: 0.55 });
     };
     const clear = (x: number, z: number, d: number) => clearing(x, z) > d && trailDistance(x, z) > d + 1 && Math.hypot(x - BRIDGE.x, z - BRIDGE.z) > 6;
-    for (let i = 0; i < 9000 && this.rocks.length < 250; i++) {
+    for (let i = 0; i < 9000 && this.rocks.length < 560; i++) {
       const x = (r() * 2 - 1) * PLAY, z = (r() * 2 - 1) * PLAY, rock = rockiness(x, z), sd = streamDistance(x, z);
-      const bank = smooth(6, 2.4, sd) * smooth(0.8, 2.2, sd);
+      if(shore(x,z)<-.35 || Math.hypot(x-PIER.x,z-PIER.z)<5)continue;
+      const bank = smooth(6, 2.4, Math.min(sd,Math.abs(shore(x,z)))) * smooth(0.8, 2.2, sd);
       if (r() > 0.012 + rock * 0.16 + bank * 0.35 || !clear(x, z, 1.2)) continue;
       const isBig = r() < 0.25 + rock * 0.35;
       put(x, z, isBig, isBig ? lerp(0.45, 1.25, r() * r() + rock * 0.3) : lerp(0.4, 1.1, r()));
     }
     for (let i = 0; i < 40000; i++) { // loose stones along paths and water
       const x = (r() * 2 - 1) * PLAY, z = (r() * 2 - 1) * PLAY, td = trailDistance(x, z), sd = streamDistance(x, z);
+      if(shore(x,z)<-.4)continue;
       const want = smooth(2.2, 1.1, td) * smooth(0.45, 0.95, td) * 0.4 + smooth(4.4, 2.4, sd) * 0.8 + rockiness(x, z) * 0.14 + 0.006;
       if (r() > want || clearing(x, z) < -1.5) continue;
       const s = lerp(0.05, 0.2, Math.pow(r(), 2.2)) * (sd < 4 ? 1.7 : 1);
@@ -251,7 +264,7 @@ export class Vegetation {
     const r = this.rand;
     const grassy = (x: number, z: number) => {
       const td = trailDistance(x, z), sd = streamDistance(x, z);
-      if (td < 0.75 || sd < 3) return 0;
+      if (td < 0.75 || sd < 3 || shore(x,z)<1.3) return 0;
       const c = clearing(x, z), patch = lerp(0.12, 1, smooth(-0.4, 0.15, fbm(x / 9, z / 9, 3, 81)));
       return patch * smooth(0.7, 1.9, td) * lerp(0.25, 1, smooth(-2, 1.5, c)) * (1 - rockiness(x, z) * 0.88) * (Math.hypot(x, z) < 7 ? 0.1 : 1);
     };
@@ -260,7 +273,7 @@ export class Vegetation {
     const scans = parts('grass_medium_02', /_[abc]$|^grass_medium_02$/);
     const lists: number[][] = scans.map(() => []);
     const far: number[] = [], fernList: number[][] = [], twigs: number[][] = [];
-    const n = 760000;
+    const n = 1460000;
     for (let i = 0; i < n; i++) {
       const x = (r() * 2 - 1) * (PLAY + 6), z = (r() * 2 - 1) * (PLAY + 6), g = grassy(x, z);
       if (r() > g) continue;
@@ -277,6 +290,9 @@ export class Vegetation {
       if (!mats.has(s.material)) mats.set(s.material, this.scattered(s.material, 'grass', { fade: [6, 8.5], soft: true, tone: [[0.72, 0.8, 0.55], [1.25, 1.05, 0.62]] }));
       this.add(new Float32Array(lists[i]), s.geometry, mats.get(s.material)!, 1100, { to: 11, keep: 0.6, detail: true }); // drawn a little past the fade, because the list is only refilled every 2.5 m
     });
+    const meadow = new PointField(meadowPoints(), 7);
+    this.add(meadow, meadowBlades(false), meadowMaterial(false), 6100, { to: 21, detail: true });
+    this.add(meadow, meadowBlades(true), meadowMaterial(true), 19000, { from: 9, to: 56, detail: true });
     const tufts = new PointField(new Float32Array(far));
     this.add(tufts, tuftGeometry(34, 0.36, 1), tuftMaterial([16, 21], null), 7000, { to: 21, detail: true });
     this.add(tufts, tuftGeometry(15, 0.46, 2, true), tuftMaterial([62, 74], [16, 21]), 30000, { from: 15, to: 74, keep: 0.6, detail: true });

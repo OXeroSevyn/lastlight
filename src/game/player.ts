@@ -81,6 +81,9 @@ export class Player {
   get grounded() { return this.physics.grounded; }
   get airTime() { return this.air; }
   sprinting = false;
+  traversal?:import('./traversal').Traversal;
+  fastSprint = false;
+  private shiftWindow = 0;
   backwards = false;
   strafe = 0;
   forward = 0;
@@ -95,10 +98,12 @@ export class Player {
 
   place(x: number, y: number, z: number, yaw: number): void {
     this.third = false; this.distance = 0;
+    this.traversal?.reset();
     this.physics.place(x, y, z);
     this.now.x = x; this.now.y = y; this.now.z = z;
     this.prev.set(x, y, z); this.feet.set(x, y, z);
     this.vx = this.vz = this.vy = this.acc = this.stride = this.lastFoot = this.dip = this.exertion = this.air = this.bobAmount = this.speed = this.strafe = this.forward = this.turnRate = 0;
+    this.fastSprint = false; this.shiftWindow = 0;
     this.smoothY = y; this.bodyYaw = this.yaw = yaw; this.pitch = 0; this.low = false; this.eyeH = 1.62;
     this.apply();
   }
@@ -113,15 +118,23 @@ export class Player {
   }
 
   update(dt: number, input: Input, sensitivity: number, slow: number, burden: number, frozen: boolean): void {
-    if (!frozen) {
+    const travel=this.traversal;
+    if(travel)travel.sampled=false;
+    if (!frozen && !travel?.kind) {
       this.yaw -= input.dx * 0.0021 * sensitivity;
       this.pitch = THREE.MathUtils.clamp(this.pitch - input.dy * 0.0021 * sensitivity, -1.5, 1.5);
     }
     input.dx = input.dy = 0;
-    this.low = this.physics.crouch(frozen ? this.low : input.has('KeyC'));
+    this.low = this.physics.crouch(travel?.kind ? false : frozen ? this.low : input.has('KeyC') && !input.has('KeyG'));
     const f = frozen ? 0 : Number(input.has('KeyW', 'ArrowUp')) - Number(input.has('KeyS', 'ArrowDown'));
     const s = frozen ? 0 : Number(input.has('KeyD', 'ArrowRight')) - Number(input.has('KeyA', 'ArrowLeft'));
     const len = Math.hypot(f, s) || 1, running = input.has('ShiftLeft', 'ShiftRight') && (f > 0 || (f === 0 && s !== 0)) && !this.low && this.exertion < 0.98;
+    this.shiftWindow = Math.max(0,this.shiftWindow-dt);
+    if (input.took('ShiftLeft') || input.took('ShiftRight')) {
+      this.fastSprint = this.shiftWindow>0;
+      this.shiftWindow = this.fastSprint ? 0 : .34;
+    }
+    if (!running || f<=0) this.fastSprint=false;
     const prevBody = this.bodyYaw;
     // Orbit at rest and turn along the shortest arc when movement resumes.
     if (!this.shoulder) this.bodyYaw = this.yaw;
@@ -134,11 +147,25 @@ export class Player {
     this.sprinting = running;
     this.backwards = f < 0;
     const ground = this.surface(), wade = ground === 'water' ? 0.55 : 1;
-    const top = (this.low ? 1.1 : running ? 4.1 * burden : 1.9) * slow * wade * (f < 0 ? 0.75 : 1);
+    const top = (this.low ? .98 : running ? (this.fastSprint ? 6.35 : 4.1) * burden : 1.54) * slow * wade * (f < 0 ? 0.75 : 1);
     const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
     const wx = ((-sin * f + cos * s) / len) * top, wz = ((-cos * f - sin * s) / len) * top;
     const jump = input.took('Space');
-    if (jump && !frozen && this.physics.grounded && !this.low) { this.vy = 3.7; this.physics.grounded = false; this.air = 0.01; }
+    if(travel && !travel.kind && this.grounded && !this.low && !frozen){
+      travel.probe(this.physics,this.now,this.yaw,input,f>0 && s===0,running,jump,dt);
+    }
+    if(travel?.kind){
+      const drop=travel.kind==='drop';
+      travel.advance(dt,this.now,this.physics);
+      this.bodyYaw=this.yaw=travel.yaw;
+      this.prev.copy(this.now); this.feet.copy(this.now);
+      this.vx=this.vy=this.vz=this.air=this.stride=this.speed=this.strafe=this.forward=this.acc=this.bobAmount=0;
+      this.eyeH=travel.kind==='crouch'?1.05:1.62;this.smoothY=this.now.y;
+      if(!travel.kind&&drop){this.dip=.09;this.onLand(.55)}
+      this.view(dt);
+      return;
+    }
+    if (jump && !travel?.buffered && !frozen && this.physics.grounded && !this.low) { this.vy = 3.7; this.physics.grounded = false; this.air = 0.01; }
 
     this.acc = Math.min(this.acc + dt, STEP * 5);
     while (this.acc >= STEP) {
@@ -164,7 +191,7 @@ export class Player {
     const bSin = Math.sin(this.bodyYaw), bCos = Math.cos(this.bodyYaw);
     this.forward = -bSin * this.vx - bCos * this.vz;
     this.strafe = bCos * this.vx - bSin * this.vz;
-    this.exertion = THREE.MathUtils.clamp(this.exertion + dt * (running && this.speed > 2.5 ? 0.055 / burden : -0.11), 0, 1);
+    this.exertion = THREE.MathUtils.clamp(this.exertion + dt * (running && this.speed > 2.5 ? (this.fastSprint ? .105 : .055) / burden : -0.11), 0, 1);
 
     const stepLength = this.speed > 2.6 ? 1.18 : 0.74, foot = Math.floor(this.stride / stepLength);
     if (foot !== this.lastFoot) { this.lastFoot = foot; if (this.speed > 0.4) this.onStep(ground, Math.min(1, 0.32 + this.speed * 0.16) * (this.low ? 0.4 : 1)); }
@@ -174,6 +201,10 @@ export class Player {
     this.smoothY += (this.feet.y - this.smoothY) * (this.air > 0.12 ? 1 : 1 - Math.exp(-dt * 16));
     this.bobAmount += ((this.bob && this.physics.grounded ? Math.min(1, this.speed / 4) : 0) - this.bobAmount) * (1 - Math.exp(-dt * 8));
     this.phase = (this.stride / stepLength) * Math.PI;
+    this.view(dt);
+  }
+
+  private view(dt:number){
     this.apply();
     this.third = false;
     if (this.shoulder) {

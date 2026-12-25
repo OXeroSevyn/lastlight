@@ -1,0 +1,3 @@
+Tall grass adapted from Soil and grass by Patch, https://patch.gg/patch/soil-and-grass (a644e99).
+Soil Studio by mohamedachrefelouafi (Chiro Visuals), https://github.com/achrefelouafi/GrassSystemThreeJS.
+The grass arc, taper, wind, colour and light calculations were adapted for the Last Light terrain and Three.js node materials.

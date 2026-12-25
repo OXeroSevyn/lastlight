@@ -1,3 +1,4 @@
+import { buildTimberYard } from './world/timber-yard';
 import * as THREE from 'three/webgpu';
 import { Sound } from './audio/audio';
 import { Game, type World } from './game/game';
@@ -17,6 +18,7 @@ import { Detail } from './world/detail';
 import { buildSites } from './world/sites';
 import { buildTerrain, setShade } from './world/terrain';
 import { Vegetation } from './world/vegetation';
+import { buildLake, buildPier } from './world/lake';
 import { buildStream } from './world/water';
 import { BREATH, buildBreath, buildRain } from './world/weather';
 
@@ -115,6 +117,9 @@ async function boot(): Promise<void> {
   scene.add(ground, vegetation.group, buildStream());
   ui.loading(0.82, 'Raising the masts'); await breathe();
   const b = new Builder(), cabin = buildCabin(b), sites = buildSites(b, cabin.stove);
+  buildTimberYard(b);
+  buildPier(b);
+  const lake=buildLake(scene);
   scene.add(b.build(), cabin.group, sites.group);
   const indoors = (p: THREE.Vector3) => Math.abs(p.x) < 3 && Math.abs(p.z) < 2.45;
   const moving = [cabin.door, ...cabin.lampParts, sites.lid, sites.fuse, sites.can, sites.coil, sites.fire.flame, sites.stoveFlame, sites.A.lever, sites.A.fuse, sites.B.starter, sites.B.body, sites.C.crank, sites.C.needle, sites.C.cable];
@@ -136,6 +141,7 @@ async function boot(): Promise<void> {
   const world: World = { camera: cam, scene, atmosphere, cabin, sites, physics, player, input, sound, ui, settings, calm: matchMedia('(prefers-reduced-motion: reduce)').matches };
   const g = (game = new Game(world));
   await g.hands.actor.load(scene);
+  player.traversal=g.hands.actor.traversal;
   p.setQuality(settings.quality);
   vegetation.density = PRESETS[settings.quality].density;
   applySettings();
@@ -150,6 +156,7 @@ async function boot(): Promise<void> {
     atmosphere.sun.shadow.autoUpdate = false;
     atmosphere.sun.shadow.needsUpdate = force || (atmosphere.sun.intensity > 0.01 && (drawn & 1) === 0);
     drawn++;
+    lake.update(cam,quality,player.feet);
     p.render();
     void dt;
   };
@@ -247,7 +254,7 @@ async function boot(): Promise<void> {
   if (debug) {
     const nodeFrame = (renderer as unknown as { _nodes: { nodeFrame: { update(): void } } })._nodes.nodeFrame, px = new Uint8Array(4);
     const run = (n: number, dt = 1 / 60) => { for (let i = 0; i < n; i++) { nodeFrame.update(); g.update(dt); draw(dt); if (i % 4 === 3 || i === n - 1) { gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); } } };
-    Object.assign(window, { G: { THREE, scene, camera: cam, atmosphere, vegetation, renderer, pipe: p, game: g, player, physics, input, cabin, sites, U, BREATH, SCREEN, ui, sound, pose, run, draw, layout, height: layout.height,
+    Object.assign(window, { G: { THREE, scene, lake, camera: cam, atmosphere, vegetation, renderer, pipe: p, game: g, player, physics, input, cabin, sites, U, BREATH, SCREEN, ui, sound, pose, run, draw, layout, height: layout.height,
       stop: () => renderer.setAnimationLoop(null), go: () => renderer.setAnimationLoop(frame),
       bench: (n = 40) => { renderer.setAnimationLoop(null); run(8); const t = performance.now(); run(n); const ms = (performance.now() - t) / n; renderer.setAnimationLoop(frame); return +ms.toFixed(2); } } });
   }

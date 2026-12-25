@@ -1,0 +1,5 @@
+Sierra Water by Rehan, https://patch.gg/rehan/sierra-water (263fa89)
+MIT source. The portable wave spectrum and lake swell are integrated into
+Last Light's terrain, material, weather and buoyancy code. Sierra artwork
+and textures, where applicable, are CC BY 4.0
+https://creativecommons.org/licenses/by/4.0/

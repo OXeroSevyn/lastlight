@@ -1,7 +1,7 @@
 import type * as Rapier from '@dimforge/rapier3d-compat';
 import type { BoxBody } from '../world/builder';
 import type { RockBody, TreeBody } from '../world/vegetation';
-import { height, physicsGrid, PLAY, streamDistance, waterHeight } from '../world/layout';
+import { LEVEL, PIER, shore, height, physicsGrid, PLAY, streamDistance, waterHeight } from '../world/layout';
 
 type R = typeof Rapier;
 export const RADIUS = 0.3, STAND = 0.55, CROUCH = 0.22;
@@ -96,6 +96,20 @@ export class Physics {
     return on;
   }
 
+  // Sample the actual solid under a proposed footfall, ignoring the player.
+  support(x:number, ceiling:number, z:number) {
+    const hit=this.world.castRayAndGetNormal(new this.r.Ray({x,y:ceiling,z},{x:0,y:-1,z:0}),
+      4.4,true,undefined,undefined,this.capsule);
+    if(!hit || hit.normal.y<.74) return null;
+    if(ceiling-hit.timeOfImpact<LEVEL-.7 && shore(x,z)<0)return null;
+    return {y:ceiling-hit.timeOfImpact,box:hit.collider.shapeType()===this.r.ShapeType.Cuboid};
+  }
+
+  room(x:number,y:number,z:number) {
+    return !this.world.intersectionWithShape({x,y:y+.9,z},{x:0,y:0,z:0,w:1},
+      this.capsule.shape,undefined,undefined,this.capsule);
+  }
+
   /** One fixed step. Writes the new feet position into `out` and returns how far it really went. */
   step(dx: number, dy: number, dz: number, out: { x: number; y: number; z: number }): number {
     this.move.x = dx; this.move.y = dy; this.move.z = dz;
@@ -105,6 +119,16 @@ export class Physics {
     // Ignore the sideways component of the downward ground probe at rest.
     if (this.grounded && dx === 0 && dz === 0) { m.x = 0; m.z = 0; }
     let y = t.y + m.y;
+    // Wading only. Stop at the shelf or the edge of the pier, including
+    // airborne approaches. Keep the return path to shallower water open.
+    const x=t.x+m.x,z=t.z+m.z;
+    if(shore(x,z)<0 && height(x,z)<LEVEL-.7){
+      const onDock=Math.abs(x-PIER.x)<1.21 && z<=PIER.z+11.9 && t.y-this.lift>LEVEL+.17;
+      if(!onDock && (height(x,z)<=height(t.x,t.z) || height(t.x,t.z)>=LEVEL-.7 || t.y-this.lift>LEVEL+.17)){
+        m.x=m.z=0;
+        y=Math.max(y,LEVEL-.7+this.lift);
+      }
+    }
     // Never fall through the ground, whatever else goes wrong
     const floor = height(t.x + m.x, t.z + m.z) + this.lift - 0.06;
     if (y < floor) { y = floor; this.grounded = true; }

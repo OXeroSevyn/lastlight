@@ -435,8 +435,9 @@ export class UI {
   private buildKeys(): HTMLElement {
     const list = el('ul', 'keys');
     list.ariaLabel = 'Controls';
-    for (const [key, what] of [['WASD', 'Move'], ['Mouse', 'Look / orbit at rest'], ['Shift', 'Run'], ['Space', 'Jump'],
-      ['C', 'Crouch'], ['E', 'Use'], ['Q', 'Grab / drop'], ['F', 'Lantern'], ['V', 'Switch view'], ['M', 'Trail map'], ['1–3', 'Track relay'], ['R', 'Receiver'], ['H','Hide guide'], ['Esc', 'Pause']]) list.append(el('li', '', el('kbd', '', key), what));
+    for (const [key, what] of [['WASD', 'Move'], ['Mouse', 'Look / orbit at rest'], ['Shift', 'Run · double-tap & hold to sprint'], ['Space', 'Jump · hold near rail or ledge to traverse'],
+      ['Z / X / B','Pivot left / right / reverse'], ['Shift + Z / X / B','Sidestep left / right / backstep'],
+      ['C', 'Crouch'], ['Hold G','Deliberate moves · G + C for low walk'], ['E', 'Use'], ['Q', 'Grab / drop'], ['F', 'Lantern'], ['V', 'Switch view'], ['M', 'Trail map'], ['1–3', 'Track relay'], ['R', 'Receiver'], ['H','Hide guide'], ['Esc', 'Pause']]) list.append(el('li', '', el('kbd', '', key), what));
     return list;
   }
 

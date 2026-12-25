@@ -1,5 +1,6 @@
 import * as T from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { fitStride } from './stride';
 import type { Player } from './player';
 
 const X = new T.Vector3(1,0,0), Y = new T.Vector3(0,1,0), Z = new T.Vector3(0,0,1);
@@ -19,6 +20,8 @@ export class Technician {
   private armRest = new T.Vector3();
   private fingers: {bone:T.Bone; rest:T.Quaternion; joint:number; thumb:boolean; left:boolean}[] = [];
   private rightSocket = new T.Object3D();
+  private stride?: Awaited<ReturnType<typeof fitStride>>;
+  get traversal(){return this.stride?.traversal}
   private mixer!: T.AnimationMixer;
   private actions: Record<string,T.AnimationAction> = {};
   private saved = new Map<T.Bone,T.Quaternion>();
@@ -43,6 +46,8 @@ export class Technician {
         this.skin = node;
       }
     });
+    try { this.stride = await fitStride(body); }
+    catch (error) { console.warn('Using original locomotion clips',error); }
     // In first person draw only the arms holding props.
     const geo = this.skin.geometry, pos = geo.getAttribute('position');
     this.full = geo.index!;
@@ -101,6 +106,7 @@ export class Technician {
   private animate(dt:number,p:Player) {
     // Restore mixer output before applying the next frame's grip overrides.
     for(const [bone,rotation] of this.saved) bone.quaternion.copy(rotation);
+    this.stride?.restore();
     const moving = p.speed>.09;
     const jump = this.actions.jump;
     if (this.wasGrounded && !p.grounded && jump) {
@@ -148,7 +154,6 @@ export class Technician {
     }
     this.mixer.update(dt);
     if (!p.grounded && jump && jump.time>.58) jump.time = .58;
-    for(const [bone,rotation] of this.saved) rotation.copy(bone.quaternion);
     if(p.crouched && moving) {
       const stride = Math.sin(p.phase)*Math.min(1,p.speed)*.27;
       for(const side of ['Left','Right']) {
@@ -157,6 +162,8 @@ export class Technician {
         this.joints.get(side+'Leg')!.bone.rotateX(-amount*.55);
       }
     }
+    this.stride?.apply(dt,p);
+    for(const [bone,rotation] of this.saved) rotation.copy(bone.quaternion);
   }
 
   update(dt:number,p:Player, third:boolean, active:boolean, raise:number, rig:T.Group, lamp:T.Group, item:Item|null, target:T.Vector3) {

@@ -1,8 +1,8 @@
 import { clamp, fbm, lerp, ridged, smooth } from './noise';
 
 /** The whole place, in metres. +x is east, +z is south, y is up. */
-export const PLAY = 122; // half-width of the walkable area
-const GRID = 200; // half-width of the precomputed 1 m grid
+export const PLAY = 244; // half-width of the walkable area
+const GRID = 276; // half-width of the precomputed 1 m grid
 const SIZE = GRID * 2 + 1;
 
 export interface Spot { x: number; z: number; r: number }
@@ -34,6 +34,19 @@ function curve(points: P2[], step = 1): P2[] {
   return out;
 }
 
+// Signed distance to the two shorelines. Negative inside the water.
+export const LAKE={x:-18,z:168,rx:85,rz:51};
+export function shore(x:number,z:number) {
+  if(z<69||z>266||x<-160||x>124)return 99;
+  const u=(x-LAKE.x)/LAKE.rx,v=(z-LAKE.z)/LAKE.rz;
+  const edge=(Math.sqrt(u*u+v*v)-1)*54 + Math.sin(x*.133+z*.083)*1.7
+    + Math.cos(z*.195-x*.047)*1.32 + Math.sin(x*.29+z*.24)*.53 + Math.sin(z*.072-x*.076)*3.2;
+  const island=9-Math.hypot((x+49)*.68,z-173)+Math.sin(.55*x+.16*z);
+  return Math.max(edge,island);
+}
+export const PIER={x:15,z:105};
+while(shore(PIER.x,PIER.z)>0) PIER.z+=.25;
+
 export const TRAILS: P2[][] = [
   curve([[0, 7], [9, 13], [24, 14], [42, 22], [56, 31], [64, 34]]),
   curve([[9, 13], [12, 28], [23, 44], [22, 62]]),
@@ -42,10 +55,16 @@ export const TRAILS: P2[][] = [
   curve([[-13, 9], [-15, -8], [-8, -26], [6, -48], [9, -68], [18, -84]]),
   curve([[18, -84], [34, -80], [48, -88], [62, -76], [74, -83], [80, -80]]),
   curve([[64, 34], [74, 12], [68, -12], [79, -36], [70, -56], [80, -72]]),
+  curve([[22,69],[17,82],[24,99],[18,111],[PIER.x,PIER.z-2]]),
+  curve([[24,99],[60,104],[92,133],[105,178],[64,212],[13,232],[-66,231],[-119,193],[-122,131],[-91,95],[-84,42]]),
+  curve([[64,34],[109,30],[145,60],[132,100],[92,133]]),
+  curve([[80,-80],[129,-108],[179,-76],[195,-16],[145,60]]),
+  curve([[-80,-34],[-132,-77],[-187,-67],[-197,10],[-146,52],[-84,42]]),
+  curve([[18,-84],[6,-130],[31,-185],[97,-187],[129,-108]]),
 ];
 export const STREAM: P2[] = curve([
-  [-86, -198], [-70, -160], [-62, -120], [-50, -88], [-57, -58], [-48, -32], [-44, -8], [-36, 16], [-45, 42],
-  [-33, 66], [-38, 94], [-24, 128], [-30, 165], [-20, 198],
+  [-120,-278],[-86, -198], [-70, -160], [-62, -120], [-50, -88], [-57, -58], [-48, -32], [-44, -8], [-36, 16], [-45, 42],
+  [-33, 66], [-38, 94], [-26, 123],
 ]);
 
 function base(x: number, z: number): number {
@@ -74,6 +93,9 @@ export const STREAM_Y: number[] = [];
   let y = Infinity;
   for (const [x, z] of STREAM) { y = Math.min(y - 0.012, base(x, z) - 0.95); STREAM_Y.push(y); }
 }
+
+export const LEVEL=STREAM_Y[STREAM.findIndex(([,z])=>z>=110)];
+for(let i=0;i<STREAM.length;i++) STREAM_Y[i]=Math.max(LEVEL-.045,STREAM_Y[i]);
 
 { // Distance fields, found by walking each path instead of testing every pair
   streamD.fill(99); trailD.fill(99);
@@ -111,6 +133,15 @@ for (let zi = 0; zi < SIZE; zi++) for (let xi = 0; xi < SIZE; xi++) {
     const bed = streamY[k] - 0.42 + smooth(0.4, 2.6, sd + wob * 0.5) * 0.62 + smooth(2, 9, sd) * 1.5;
     const w = (1 - smooth(4.5, 15, sd + wob)) * fade;
     h = lerp(h, Math.min(h, bed), w);
+  }
+  const bank=shore(x,z);
+  if(bank<27){
+    // Gravel shelf at the waterline, deeper bowl and an exposed rocky island.
+    const bed=LEVEL+clamp(bank,-31,18)*(.19+.075*smooth(1,12,Math.abs(bank)));
+    const inlet=1-smooth(2,6,sd);
+    const shelf=lerp(bed,Math.min(bed,streamY[k]-.4),inlet);
+    h=lerp(shelf,h,smooth(6,27,bank));
+    if(bank<0) { streamY[k]=LEVEL; streamD[k]=Math.min(streamD[k],.2); }
   }
   heights[k] = h;
 }
@@ -153,6 +184,7 @@ export function clearing(x: number, z: number): number {
 
 /** How likely a tree is to stand here, 0..1. */
 export function forest(x: number, z: number): number {
+  if (shore(x,z)<1.9 || Math.hypot(x-PIER.x,z-PIER.z)<7) return 0;
   if (clearing(x, z) < 2.5 || trailDistance(x, z) < 2.3 || streamDistance(x, z) < 4) return 0;
   let f = smooth(-0.35, 0.35, fbm(x / 34, z / 34, 3, 61));
   f = lerp(0.18, 1, f);
@@ -166,7 +198,7 @@ export function forest(x: number, z: number): number {
 
 /** The walkable terrain as a square grid for the physics engine, column by column. */
 export function physicsGrid(): { cells: number; size: number; data: Float32Array } {
-  const half = 128, n = half * 2 + 1, data = new Float32Array(n * n);
+  const half = PLAY+10, n = half * 2 + 1, data = new Float32Array(n * n);
   for (let xi = 0; xi < n; xi++) for (let zi = 0; zi < n; zi++) data[xi * n + zi] = height(xi - half, zi - half);
   return { cells: n - 1, size: half * 2, data };
 }
