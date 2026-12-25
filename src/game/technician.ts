@@ -20,18 +20,17 @@ export class Technician {
   private armRest = new T.Vector3();
   private fingers: {bone:T.Bone; rest:T.Quaternion; joint:number; thumb:boolean; left:boolean}[] = [];
   private rightSocket = new T.Object3D();
-  private stride?: Awaited<ReturnType<typeof fitStride>>;
+  private stride!: Awaited<ReturnType<typeof fitStride>>;
   get traversal(){return this.stride?.traversal}
-  private mixer!: T.AnimationMixer;
-  private actions: Record<string,T.AnimationAction> = {};
   private saved = new Map<T.Bone,T.Quaternion>();
-  private wasGrounded = true;
-  private landHold = 0;
+  private carrySwing = 0;
+  private carryYaw = 0;
+  private carryBend = 0;
   readonly mouth = new T.Object3D();
   private socket = new T.Object3D();
 
   async load(scene:T.Scene) {
-    const {scene:body, animations} = await new GLTFLoader().loadAsync(
+    const {scene:body} = await new GLTFLoader().loadAsync(
       import.meta.env.BASE_URL+'assets/models/station-keeper.glb'
     );
     this.root.add(body);
@@ -46,8 +45,7 @@ export class Technician {
         this.skin = node;
       }
     });
-    try { this.stride = await fitStride(body); }
-    catch (error) { console.warn('Using original locomotion clips',error); }
+    this.stride = await fitStride(body);
     // In first person draw only the arms holding props.
     const geo = this.skin.geometry, pos = geo.getAttribute('position');
     this.full = geo.index!;
@@ -78,16 +76,7 @@ export class Technician {
     const head = this.joints.get('Head')!.bone;
     head.add(this.mouth);
     this.mouth.position.copy(head.worldToLocal(new T.Vector3(0,1.625,.165)));
-    this.mixer = new T.AnimationMixer(body);
-    for (const clip of animations) {
-      const action = this.mixer.clipAction(clip).setEffectiveWeight(clip.name==='idle'?1:0);
-      if (clip.name==='jump') {
-        action.setLoop(T.LoopOnce,1);
-        action.clampWhenFinished = true;
-      }
-      this.actions[clip.name] = action.play();
-    }
-    for (const name of ['LeftArm','LeftForeArm','LeftHand','RightArm','RightForeArm','RightHand','RightUpLeg','LeftUpLeg','RightLeg','LeftLeg']) {
+    for (const name of ['LeftArm','LeftForeArm','LeftHand']) {
       const bone = this.joints.get(name)!.bone;
       this.saved.set(bone,bone.quaternion.clone());
     }
@@ -104,85 +93,41 @@ export class Technician {
   }
 
   private animate(dt:number,p:Player) {
-    // Restore mixer output before applying the next frame's grip overrides.
-    for(const [bone,rotation] of this.saved) bone.quaternion.copy(rotation);
-    this.stride?.restore();
-    const moving = p.speed>.09;
-    const jump = this.actions.jump;
-    if (this.wasGrounded && !p.grounded && jump) {
-      jump.reset().play();
-      this.landHold = 0;
-    } else if (!this.wasGrounded && p.grounded) {
-      this.landHold = .22;
-    }
-    this.wasGrounded = p.grounded;
-    if (this.landHold>0) this.landHold = Math.max(0,this.landHold-dt);
-
-    let state = 'idle';
-    if (!p.grounded && p.airTime>.03 && jump) {
-      state = 'jump';
-    } else if (p.crouched) {
-      state = 'crouch';
-    } else if (moving) {
-      if (Math.abs(p.strafe) > Math.abs(p.forward)*1.15) {
-        const left = p.strafe < 0;
-        state = p.sprinting ? (left ? 'left_strafe' : 'right_strafe') : (left ? 'left_strafe_walk' : 'right_strafe_walk');
-      } else {
-        state = p.sprinting ? 'sprint' : 'walk';
-      }
-    } else if (this.landHold>0 && jump) {
-      state = 'jump';
-    } else if (Math.abs(p.turnRate)>.45) {
-      const left = p.turnRate > 0;
-      state = Math.abs(p.turnRate)>2.4 ? (left ? 'left_turn' : 'right_turn') : (left ? 'left_turn_90' : 'right_turn_90');
-    }
-
-    const alpha = 1-Math.exp(-dt*14);
-    for(const [name,action] of Object.entries(this.actions)) {
-      const target = name===state ? 1 : 0;
-      action.setEffectiveWeight(T.MathUtils.lerp(action.weight,target,alpha));
-    }
-    this.actions.walk.timeScale = (p.backwards?-1:1)*p.speed/1.83;
-    this.actions.sprint.timeScale = p.speed/4.48;
-    if (this.actions.left_strafe_walk) this.actions.left_strafe_walk.timeScale = p.speed/1.77;
-    if (this.actions.right_strafe_walk) this.actions.right_strafe_walk.timeScale = p.speed/1.77;
-    if (this.actions.left_strafe) this.actions.left_strafe.timeScale = p.speed/4.63;
-    if (this.actions.right_strafe) this.actions.right_strafe.timeScale = p.speed/4.63;
-    const turnScale = Math.max(.7,Math.min(2,Math.abs(p.turnRate)/1.8));
-    for (const k of ['left_turn_90','right_turn_90','left_turn','right_turn']) {
-      if (this.actions[k]) this.actions[k].timeScale = turnScale;
-    }
-    this.mixer.update(dt);
-    if (!p.grounded && jump && jump.time>.58) jump.time = .58;
-    if(p.crouched && moving) {
-      const stride = Math.sin(p.phase)*Math.min(1,p.speed)*.27;
-      for(const side of ['Left','Right']) {
-        const amount = side==='Left'?stride:-stride;
-        this.joints.get(side+'UpLeg')!.bone.rotateX(amount);
-        this.joints.get(side+'Leg')!.bone.rotateX(-amount*.55);
-      }
-    }
-    this.stride?.apply(dt,p);
+    this.stride.apply(dt,p);
     for(const [bone,rotation] of this.saved) rotation.copy(bone.quaternion);
   }
 
   update(dt:number,p:Player, third:boolean, active:boolean, raise:number, rig:T.Group, lamp:T.Group, item:Item|null, target:T.Vector3) {
     const arm = this.joints.get('RightArm')!.bone;
     arm.position.copy(this.armRest);
+    this.root.position.set(0,0,0);
+    this.root.quaternion.identity();
     if(active) this.animate(dt,p);
     this.root.visible = active && (third || raise>.01 || !!item);
     if(!this.root.visible) return;
     const index = third ? this.full : !item ? this.left : raise>.01 ? this.both : this.right;
     if(this.skin.geometry.index !== index) this.skin.geometry.setIndex(index);
     this.skin.castShadow = third;
-    this.root.position.set(0,0,0);
-    this.root.quaternion.identity();
     const step = Math.sin(p.phase)*Math.min(1,p.speed/3);
-    const turn = -1.14;
+    // Take the unmodified shoulder motion before posing the prop arm. Let
+    // the elbow trail the rib cage, while the wrist steadies the handle.
+    if(third && active && !this.traversal?.handsBusy){
+      const shoulder=this.joints.get('LeftArm')!.bone.getWorldPosition(grip);
+      const reach=this.joints.get('LeftForeArm')!.bone.getWorldPosition(origin).z-shoulder.z;
+      const other=this.joints.get('RightArm')!.bone.getWorldPosition(origin);
+      const yaw=Math.atan2(other.z-shoulder.z,shoulder.x-other.x);
+      this.carryYaw=T.MathUtils.damp(this.carryYaw,T.MathUtils.clamp(yaw*.47+p.turnRate*.021,-.18,.18),9,dt);
+      this.carrySwing=T.MathUtils.damp(this.carrySwing,T.MathUtils.clamp(reach*.83,-.145,.145),12,dt);
+      this.carryBend=T.MathUtils.damp(this.carryBend,p.crouched?.10:-.39+Math.min(.16,p.speed*.038),9,dt);
+    }else{
+      this.carrySwing=this.carryYaw=0;
+      this.carryBend=-.39;
+    }
+    const turn = -1.23+this.carryYaw;
     if(!third || raise>.001) {
-      this.pose('LeftArm',third ? turn : -2.2,0,third ? -1.28 : .88);
-      this.pose('LeftForeArm',third ? turn : -2.06,0,third ? (p.crouched ? .12 : -.24)+step*.06 : 1.19);
-      this.pose('LeftHand',third ? turn : -1.66,0,(third ? -.21 : .52)+step*.035);
+      this.pose('LeftArm',third ? turn : -2.2,0,third ? -1.32+this.carrySwing : .88);
+      this.pose('LeftForeArm',third ? turn : -2.06,0,third ? this.carryBend+this.carrySwing*.68+step*.033 : 1.19);
+      this.pose('LeftHand',third ? turn : -1.66,0,(third ? -.25+this.carrySwing*.28 : .52)+step*.035+T.MathUtils.clamp(p.turnRate*.035,-.09,.09));
       if(third) for(const [bone,rotation] of this.saved) {
         if(['LeftArm','LeftForeArm','LeftHand'].includes(bone.name)) bone.quaternion.slerp(rotation,1-raise);
       }

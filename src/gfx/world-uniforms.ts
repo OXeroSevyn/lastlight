@@ -27,6 +27,6 @@ export const U = {
   interiorAO: T.uniform(1),
   /** Added to every texture's mip level: the picture is rebuilt from many frames, so each may be sharper than its own pixels. */
   mip: T.uniform(0),
-  /** Moves dither patterns every frame, so that averaging frames turns them into a true blend. */
+  /** Fixed screen-space seed for alpha coverage. */
   dither: T.uniform(0),
 };

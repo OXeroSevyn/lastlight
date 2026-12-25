@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
-import { taau } from 'three/addons/tsl/display/TAAUNode.js';
+import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { T, type N } from './tsl';
 import { U } from './world-uniforms';
@@ -12,15 +12,15 @@ export type Quality = 'low' | 'medium' | 'high';
 /** `output` caps the finished picture and `scene` the 3D drawing behind it, both in pixels per CSS pixel. */
 export const PRESETS: Record<Quality, { output: number; scene: number; shadow: number; ao: number; density: number }> = {
   low: { output: 1, scene: 0.62, shadow: 1024, ao: 0, density: 0.35 },
-  medium: { output: 1.25, scene: 0.8, shadow: 1536, ao: 0.5, density: 0.6 },
-  high: { output: 1.5, scene: 1.1, shadow: 2048, ao: 0.5, density: 0.85 },
+  medium: { output: 1.25, scene: 0.9, shadow: 1536, ao: 0.5, density: 0.6 },
+  high: { output: 1.5, scene: 1.2, shadow: 2048, ao: 0.5, density: 0.85 },
 };
-const LOWEST = 0.5;
+const LOWEST = 0.62;
 
 /** Screen-wide effects driven by the game. */
-export const SCREEN = { cold: T.uniform(0), fade: T.uniform(0) };
+export const SCREEN = { focus: T.uniform(0), cold: T.uniform(0), fade: T.uniform(0) };
 /** 0 leaves the picture alone, 1 is the strongest sharpening that makes no halos. */
-export const SHARPEN = T.uniform(0.7);
+export const SHARPEN = T.uniform(0.28);
 
 export async function createRenderer(canvas: HTMLCanvasElement): Promise<THREE.WebGPURenderer> {
   const renderer = new THREE.WebGPURenderer({ canvas, forceWebGL: true, antialias: false, powerPreference: 'high-performance' });
@@ -52,12 +52,6 @@ export class Pipeline {
   private old: { dispose(): void }[] = [];
   private scaled: { setResolutionScale(s: number): unknown; setSize(w: number, h: number): void }[] = [];
   private occlusion: { resolutionScale: number } | null = null;
-  private frame = 0;
-  /** How much of each new frame goes into the averaged picture. */
-  private readonly renew = T.uniform(0.05);
-  private flash = 0;
-  private readonly eye = new THREE.Vector3();
-
   constructor(readonly renderer: THREE.WebGPURenderer, private readonly scene: THREE.Scene, private readonly camera: THREE.PerspectiveCamera, private readonly sun: InstanceType<typeof SunLight>) {
     this.post = new THREE.RenderPipeline(renderer);
   }
@@ -70,12 +64,12 @@ export class Pipeline {
     this.old = [];
     this.occlusion = null;
     const { scene, camera } = this;
-    // Normals, depth and motion first; then occlusion; then the lit image
+    // Normals and depth first; then occlusion; then the lit image
     const pre = T.pass(scene, camera);
     pre.transparent = false;
     pre.setLayers(new THREE.Layers());
     camera.layers.enable(1);
-    pre.setMRT(T.mrt({ output: T.normalView, velocity: T.velocity }));
+    pre.setMRT(T.mrt({ output: T.normalView }));
     const depth = pre.getTextureNode('depth');
     // The lit pass starts from the depth found above, so hidden surfaces are never lit. Only grass and small plants still have to be sorted
     const beauty = T.pass(scene, camera, { depthTexture: pre.renderTarget.depthTexture, autoClearDepth: false });
@@ -85,7 +79,7 @@ export class Pipeline {
     if (aoScale > 0) {
       const pass = ao(depth, pre.getTextureNode(), camera);
       this.occlusion = pass as unknown as { resolutionScale: number };
-      pass.useTemporalFiltering = true;
+      pass.useTemporalFiltering = false;
       (pass.radius as N).value = 0.6;
       (pass.samples as N).value = 10;
       this.old.push(pass);
@@ -95,7 +89,7 @@ export class Pipeline {
     this.scaled = [pre, beauty] as never;
     let lit: N = beauty.getTextureNode();
     if (LOOK.cel) {
-      // Lines go in before the frames are averaged, which smooths them like every other edge
+      // Antialias the outlines with the scene.
       const targets = T.mrt({ output: T.output, plants: T.vec4(0, 0, 0, T.output.a) });
       targets.setBlendMode('plants', new THREE.BlendMode(THREE.MaterialBlending)); // glass and flames must not wipe out what is behind them
       beauty.setMRT(targets);
@@ -103,9 +97,8 @@ export class Pipeline {
       this.scaled.push(lit);
       this.old.push(lit);
     }
-    // Rebuilds a full-size picture from several smaller, slightly shifted ones
-    const smooth = taau(lit, depth, pre.getTextureNode('velocity'), camera) as N;
-    smooth.currentFrameWeight = this.renew;
+    // Spatial AA keeps moving silhouettes and hard camera cuts independent of history.
+    const smooth = T.rtt(fxaa(lit)) as N;
     this.onDepth?.(depth);
     const top = T.pass(this.overlay, camera), over = top.getTextureNode();
     const image = T.Fn(() => {
@@ -113,7 +106,7 @@ export class Pipeline {
       // Cold: sight narrows and the edges lose focus
       const k = SCREEN.cold.mul(T.smoothstep(0.22, 0.7, r)).toVar();
       const tex = smooth.getTextureNode ? smooth.getTextureNode() : smooth;
-      // Averaging frames softens the picture. This puts the crispness back, limited by local contrast so edges get no halo (AMD's RCAS)
+      // Gentle contrast-adaptive sharpening after spatial filtering.
       const px = T.vec2(1).div(T.vec2(tex.size()));
       const tap = (x: number, y: number): N => {
         const s = tex.sample(T.screenUV.add(px.mul(T.vec2(x, y)))).rgb.max(0).toVar();
@@ -126,6 +119,25 @@ export class Pipeline {
       const lobe = T.max(-0.1875, T.max(lobes.r, T.max(lobes.g, lobes.b)).min(0)).mul(SHARPEN).toVar();
       const crisp = n.add(w).add(x).add(s).mul(lobe).add(e).div(lobe.mul(4).add(1)).clamp(0, 0.995).toVar();
       const rgb = crisp.div(T.max(crisp.r, T.max(crisp.g, crisp.b)).oneMinus()).toVar();
+      // Focus falloff behind the subject only. Reject taps from the silhouette.
+      if (!LOOK.cel) T.If(SCREEN.focus.greaterThan(0), () => {
+        const farMask = (uv:N) => {
+          const distance = T.perspectiveDepthToViewZ(depth.sample(uv).x, camera.near, camera.far).negate();
+          return T.smoothstep(SCREEN.focus, SCREEN.focus.mul(1.8), distance);
+        };
+        const coc = farMask(T.screenUV).toVar();
+        T.If(coc.greaterThan(.02), () => {
+          const sum = T.vec3(rgb).toVar(), weight = T.float(1).toVar();
+          const radius = px.mul(T.float(tex.size().y).mul(.0048)).mul(coc).toVar();
+          for (let i=0;i<12;i++) {
+            const uv = T.screenUV.add(T.vogelDiskSample(i,12,T.float(0)).mul(radius)).toVar();
+            const a = farMask(uv).toVar();
+            sum.addAssign(tex.sample(uv,0).rgb.mul(a));
+            weight.addAssign(a);
+          }
+          rgb.assign(T.mix(rgb,sum.div(weight),coc));
+        });
+      });
       T.If(k.greaterThan(0.004), () => {
         const blur = T.vec3(0).toVar();
         for (let i = 0; i < 8; i++) {
@@ -143,20 +155,20 @@ export class Pipeline {
       if (LOOK.cel) rgb.mulAssign(T.mix(T.vec3(0.97, 1.0, 1.05), T.vec3(1.02, 1.0, 0.97), t));
       else rgb.mulAssign(T.mix(T.vec3(0.95, 1.0, 1.075), T.vec3(1.035, 1.0, 0.955), t));
       // A little more contrast and colour than the tone curve gives by itself
-      rgb.assign(rgb.max(0).div(0.18).pow(1.13).mul(0.18));
-      rgb.assign(T.mix(T.vec3(rgb.dot(T.vec3(0.2126, 0.7152, 0.0722))), rgb, 1.12).max(0));
+      rgb.assign(rgb.max(0).div(0.18).pow(1.075).mul(0.18));
+      rgb.assign(T.mix(T.vec3(rgb.dot(T.vec3(0.2126, 0.7152, 0.0722))), rgb, 1.045).max(0));
       if (LOOK.cel) {
         // Close to a lamp, colours hold their hue instead of bleaching to pink. Flames still burn white.
         const peak = T.max(rgb.r, rgb.g, rgb.b).mul(T.toneMappingExposure).max(1e-4).toVar(), above = peak.sub(0.7).max(0);
         rgb.mulAssign(T.mix(T.min(peak, above.mul(0.3).div(above.add(0.3)).add(0.7)).div(peak), 1, T.smoothstep(24, 60, peak)));
       } else {
         const grain = T.fract(T.sin(T.screenCoordinate.xy.add(U.time.mul(61).fract().mul(97)).dot(T.vec2(12.9898, 78.233))).mul(43758.5453)).sub(0.5);
-        rgb.mulAssign(grain.mul(0.045).add(1));
+        rgb.mulAssign(grain.mul(0.021).add(1));
       }
-      rgb.mulAssign(T.smoothstep(0.35, 0.95, r).mul(LOOK.cel ? 0.14 : 0.38).oneMinus());
+      rgb.mulAssign(T.smoothstep(0.35, 0.95, r).mul(LOOK.cel ? 0.14 : 0.30).oneMinus());
       return T.vec4(rgb.mul(SCREEN.fade.oneMinus()), 1);
     })();
-    const glow = bloom(smooth, 0.12, 0.45, 3.2);
+    const glow = bloom(smooth, 0.14, 0.58, 2.7);
     this.old.push(pre, beauty, smooth, top, glow);
     this.post.outputNode = image.add(glow.mul(SCREEN.fade.oneMinus()));
     this.post.needsUpdate = true;
@@ -196,7 +208,7 @@ export class Pipeline {
     const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
     for (const p of this.scaled) { p.setResolutionScale(s); p.setSize(size.x, size.y); }
     if (this.occlusion) this.occlusion.resolutionScale = PRESETS[this.quality].ao * s;
-    U.mip.value = Math.log2(s) - 0.6;
+    U.mip.value = Math.log2(s) - 0.1;
   }
 
   resize(): void {
@@ -230,11 +242,6 @@ export class Pipeline {
   }
 
   render(): void {
-    // After lightning or a jump the old light is wrong, so it is replaced within a few frames instead of fading out as sparks
-    const jumped = this.eye.distanceToSquared(this.camera.position) > 4, lit = Math.abs(U.flash.value - this.flash) > 0.02;
-    this.eye.copy(this.camera.position); this.flash = U.flash.value;
-    this.renew.value = jumped || lit ? 0.5 : Math.max(0.05, this.renew.value * 0.85);
-    U.dither.value = (this.frame = (this.frame + 1) % 64) * 5.588238;
     this.post.render();
   }
 }

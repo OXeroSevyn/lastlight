@@ -61,6 +61,8 @@ function startIntro():void {
   input.release();
   game.reset();
   game.mode = 'intro';
+  game.weather(.29);
+  game.hands.lantern = true;
   intro = new Prologue();
   ui.storyFade(1,0);
   ui.show('intro');
@@ -68,6 +70,7 @@ function startIntro():void {
 function enterCabin():void {
   if (!intro || !game || !input) return;
   intro = null;
+  SCREEN.focus.value = 0;
   input.dx = input.dy = 0;
   applySettings();
   game.begin();
@@ -146,15 +149,18 @@ async function boot(): Promise<void> {
   vegetation.density = PRESETS[settings.quality].density;
   applySettings();
 
-  let drawn = 0, quality = settings.quality;
+  let lastShot = -1, drawn = 0, quality = settings.quality;
   const draw = (dt: number, force = false) => {
     if (quality !== settings.quality) { quality = settings.quality; vegetation.density = PRESETS[quality].density; force = true; }
     const fov = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)) * cam.aspect);
     vegetation.update(cam.position.x, cam.position.z, cam.rotation.y, fov, force);
-    detail.update(cam.position, force);
-    // Sun shadows are redrawn every other frame, and not once the sun has gone
+    // Refresh all props on the first frame after a cut.
+    const shotIndex = intro?.shot ?? -1;
+    detail.update(cam.position, force || lastShot !== shotIndex);
+    lastShot = shotIndex;
+    // Keep the moving character and cast shadow in sync.
     atmosphere.sun.shadow.autoUpdate = false;
-    atmosphere.sun.shadow.needsUpdate = force || (atmosphere.sun.intensity > 0.01 && (drawn & 1) === 0);
+    atmosphere.sun.shadow.needsUpdate = force || (atmosphere.sun.intensity > 0.01 && (!!intro || player.speed > .1 || (drawn & 1) === 0));
     drawn++;
     lake.update(cam,quality,player.feet);
     p.render();
@@ -212,6 +218,10 @@ async function boot(): Promise<void> {
   const timer = new THREE.Timer();
   timer.connect(document);
   let average = 16, last = performance.now(), shown = 0;
+  const simulate = (dt:number) => {
+    if (intro && intro.update(dt,world)) enterCabin();
+    g.update(dt);
+  };
   const frame = () => {
     const now = performance.now(), ms = now - last;
     // Nothing moves behind the pause menu, so a few pictures a second are enough to show a changed setting
@@ -219,8 +229,7 @@ async function boot(): Promise<void> {
     timer.update();
     const dt = Math.min(timer.getDelta(), 0.1);
     last = now;
-    if (intro && intro.update(dt,world)) enterCabin();
-    g.update(dt);
+    simulate(dt);
     if (preview === 'hand' && player.third) {
       cam.rotation.set(0, player.yaw, 0, 'YXZ');
       cam.position.copy(player.feet);
@@ -253,8 +262,8 @@ async function boot(): Promise<void> {
   // Test hooks, only present with ?debug
   if (debug) {
     const nodeFrame = (renderer as unknown as { _nodes: { nodeFrame: { update(): void } } })._nodes.nodeFrame, px = new Uint8Array(4);
-    const run = (n: number, dt = 1 / 60) => { for (let i = 0; i < n; i++) { nodeFrame.update(); g.update(dt); draw(dt); if (i % 4 === 3 || i === n - 1) { gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); } } };
-    Object.assign(window, { G: { THREE, scene, lake, camera: cam, atmosphere, vegetation, renderer, pipe: p, game: g, player, physics, input, cabin, sites, U, BREATH, SCREEN, ui, sound, pose, run, draw, layout, height: layout.height,
+    const run = (n: number, dt = 1 / 60) => { for (let i = 0; i < n; i++) { nodeFrame.update(); simulate(dt); draw(dt); if (i % 4 === 3 || i === n - 1) { gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); } } };
+    Object.assign(window, { G: { THREE, scene, lake, camera: cam, atmosphere, vegetation, renderer, pipe: p, game: g, player, physics, input, cabin, sites, U, BREATH, SCREEN, ui, sound, pose, simulate, run, draw, layout, height: layout.height,
       stop: () => renderer.setAnimationLoop(null), go: () => renderer.setAnimationLoop(frame),
       bench: (n = 40) => { renderer.setAnimationLoop(null); run(8); const t = performance.now(); run(n); const ms = (performance.now() - t) / n; renderer.setAnimationLoop(frame); return +ms.toFixed(2); } } });
   }

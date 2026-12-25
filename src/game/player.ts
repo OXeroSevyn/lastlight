@@ -88,6 +88,8 @@ export class Player {
   strafe = 0;
   forward = 0;
   turnRate = 0;
+  private yawVelocity=0;
+  support(x:number,z:number){return this.physics.support(x,this.feet.y+.36,z)}
   private eyeH = 1.62;
   private dip = 0;
   private smoothY = 0;
@@ -104,7 +106,7 @@ export class Player {
     this.prev.set(x, y, z); this.feet.set(x, y, z);
     this.vx = this.vz = this.vy = this.acc = this.stride = this.lastFoot = this.dip = this.exertion = this.air = this.bobAmount = this.speed = this.strafe = this.forward = this.turnRate = 0;
     this.fastSprint = false; this.shiftWindow = 0;
-    this.smoothY = y; this.bodyYaw = this.yaw = yaw; this.pitch = 0; this.low = false; this.eyeH = 1.62;
+    this.yawVelocity = 0; this.smoothY = y; this.bodyYaw = this.yaw = yaw; this.pitch = 0; this.low = false; this.eyeH = 1.62;
     this.apply();
   }
 
@@ -136,18 +138,25 @@ export class Player {
     }
     if (!running || f<=0) this.fastSprint=false;
     const prevBody = this.bodyYaw;
-    // Orbit at rest and turn along the shortest arc when movement resumes.
-    if (!this.shoulder) this.bodyYaw = this.yaw;
-    else if (f || s) {
+    // Allow small glances at rest. Beyond that, follow with a planted pivot.
+    if (!this.shoulder) { this.bodyYaw = this.yaw; this.yawVelocity=0; }
+    else {
       const delta = this.yaw - this.bodyYaw;
-      this.bodyYaw += Math.atan2(Math.sin(delta), Math.cos(delta)) * (1 - Math.exp(-dt * 12));
+      const arc = Math.atan2(Math.sin(delta), Math.cos(delta));
+      // Lead with the gaze. Ease the pelvis up to speed and brake before alignment.
+      const follow=f || s || Math.abs(arc)>.31 || Math.abs(this.yawVelocity)>.055;
+      const limit=f || s ? 6.2 : 2.65;
+      const requested=follow ? THREE.MathUtils.clamp(arc*(f || s ? 10 : 6),-limit,limit) : 0;
+      this.yawVelocity=THREE.MathUtils.damp(this.yawVelocity,requested,16,dt);
+      this.bodyYaw+=Math.sign(this.yawVelocity)*Math.min(Math.abs(arc),Math.abs(this.yawVelocity*dt));
     }
     const dBody = Math.atan2(Math.sin(this.bodyYaw - prevBody), Math.cos(this.bodyYaw - prevBody));
     this.turnRate += (dBody / Math.max(dt, 1e-4) - this.turnRate) * (1 - Math.exp(-dt * 12));
     this.sprinting = running;
     this.backwards = f < 0;
     const ground = this.surface(), wade = ground === 'water' ? 0.55 : 1;
-    const top = (this.low ? .98 : running ? (this.fastSprint ? 6.35 : 4.1) * burden : 1.54) * slow * wade * (f < 0 ? 0.75 : 1);
+    const pace=this.fastSprint ? 6.35 : f===0 ? 2.45 : 4.1;
+    const top = (this.low ? .98 : running ? pace * burden : 1.54) * slow * wade * (f < 0 ? 0.75 : 1);
     const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
     const wx = ((-sin * f + cos * s) / len) * top, wz = ((-cos * f - sin * s) / len) * top;
     const jump = input.took('Space');
@@ -171,16 +180,17 @@ export class Player {
     while (this.acc >= STEP) {
       this.acc -= STEP;
       this.prev.set(this.now.x, this.now.y, this.now.z);
-      const k = 1 - Math.exp(-STEP / (this.physics.grounded ? 0.07 : 0.4));
+      const k = 1 - Math.exp(-STEP / (this.physics.grounded ? (f||s ? .115 : .075) : .4));
       this.vx += (wx - this.vx) * k; this.vz += (wz - this.vz) * k;
-      if (this.physics.grounded && !f && !s) this.vx = this.vz = 0;
+      if (this.physics.grounded && !f && !s && Math.hypot(this.vx,this.vz)<.055) this.vx = this.vz = 0;
       this.vy = this.physics.grounded && this.vy <= 0 ? -1.2 : Math.max(-30, this.vy - (this.vy > 0 ? 9.8 : 14.5) * STEP);
       const falling = this.vy, went = this.physics.step(this.vx * STEP, this.vy * STEP, this.vz * STEP, this.now);
       if (this.physics.grounded) {
         if (this.air > 0.25) { this.dip = Math.min(0.16, -falling * 0.02); this.onLand(Math.min(1, -falling / 8)); }
         this.air = 0;
         if (this.vy < 0) this.vy = 0;
-        this.stride += went;
+        const length=this.low ? .41 : this.speed>2.6 ? 1.18 : f<0 ? .56 : s && !f ? .38 : .74;
+        this.stride += went/length;
       } else {
         this.air += STEP;
         if (this.vy > 0 && this.now.y - this.prev.y < 0.001) this.vy = 0; // hit something overhead
@@ -193,14 +203,14 @@ export class Player {
     this.strafe = bCos * this.vx - bSin * this.vz;
     this.exertion = THREE.MathUtils.clamp(this.exertion + dt * (running && this.speed > 2.5 ? (this.fastSprint ? .105 : .055) / burden : -0.11), 0, 1);
 
-    const stepLength = this.speed > 2.6 ? 1.18 : 0.74, foot = Math.floor(this.stride / stepLength);
+    const foot = Math.floor(this.stride);
     if (foot !== this.lastFoot) { this.lastFoot = foot; if (this.speed > 0.4) this.onStep(ground, Math.min(1, 0.32 + this.speed * 0.16) * (this.low ? 0.4 : 1)); }
     this.eyeH += ((this.low ? 1.0 : 1.62) - this.eyeH) * (1 - Math.exp(-dt * 11));
     this.dip *= Math.exp(-dt * 7);
     // Steps and bumps are eased, but a fall is not
     this.smoothY += (this.feet.y - this.smoothY) * (this.air > 0.12 ? 1 : 1 - Math.exp(-dt * 16));
     this.bobAmount += ((this.bob && this.physics.grounded ? Math.min(1, this.speed / 4) : 0) - this.bobAmount) * (1 - Math.exp(-dt * 8));
-    this.phase = (this.stride / stepLength) * Math.PI;
+    this.phase = this.stride * Math.PI;
     this.view(dt);
   }
 

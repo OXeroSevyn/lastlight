@@ -305,8 +305,8 @@ export class Game {
     this.reset();
     this.mode = 'play';
     SCREEN.fade.value = 1;
-    this.w.ui.caption('Valley control', 'Last Light, this is valley control. All three of your relays are down, and there is a storm front due by nightfall.', 7.5);
-    this.w.ui.caption('Valley control', 'Check the map with M. When a relay comes online, use R to tune in to the old recordings.', 6.5);
+    this.w.ui.caption('Valley control', 'Arjun, we traced Mira’s call to three relays. They’re all down. Get them working before the storm hits.', 7.5);
+    this.w.ui.caption('Valley control', 'Open the map with M. At each working relay, use R to recover part of Mira’s call.', 6.5);
   }
 
   private win(): void {
@@ -550,7 +550,15 @@ export class Game {
 
     // The second light is daylight at the cabin window, or the work lamp of a running relay
     const near = this.nearestRelay();
-    if (near) { this.auxLight.position.copy(near.work); this.auxLight.color.setHex(0xffd9a6); this.auxLight.intensity = 9 * smooth(0.25, 0.6, atm.storm) + 1; }
+    if (this.mode === 'intro' && this.w.camera.position.distanceToSquared(c.radio)<2) {
+      // Rake the receiver face with warm dial light and cool window fill.
+      this.fireLight.position.set(-2.31,c.floor+1.04,-.38);
+      this.fireLight.intensity=.38*flick;
+      this.fireLight.distance=1.65;
+      this.auxLight.position.set(-2.04,c.floor+1.58,.66);
+      this.auxLight.color.setHex(0xb3d6ff);
+      this.auxLight.intensity=1.48;
+    } else if (near) { this.auxLight.position.copy(near.work); this.auxLight.color.setHex(0xffd9a6); this.auxLight.intensity = 9 * smooth(0.25, 0.6, atm.storm) + 1; }
     else {
       const day = smooth(0.15, 0.6, U.skyDim.value);
       this.auxLight.position.set(-1.9, c.floor + 1.55, 0.1).lerp(this.tmp.copy(c.lamp), 1 - day);
@@ -582,13 +590,14 @@ export class Game {
     const before = this.end;
     this.end += dt;
     SCREEN.fade.value=this.mode==='won'?smooth(.5,4.4,this.end)*(1-smooth(4.7,7.6,this.end)):smooth(.3,4,this.end)*.93;
-    if (before < 0.6 && this.end >= 0.6 && this.mode === 'won') { this.w.ui.reset(); this.w.ui.caption('Valley control', this.tapes.size===3?'We have the blast log, Arjun. They’ve stopped the quarry. Your father was telling the truth.':'Message received. The village is clear. There’s another signal underneath yours, but we’re losing it.', 6); }
+    if (before < 0.6 && this.end >= 0.6 && this.mode === 'won') { this.w.ui.reset(); this.w.ui.caption('Valley control', this.tapes.size===3?'Arjun, the village is clear. Rescue just reached the pump room. Mira’s alive. She’s asking for you.':'The village is clear, Arjun. We still don’t have a fix on Mira.', 6); }
+    if (this.mode==='won' && this.tapes.size===3 && before<7.8 && this.end>=7.8) this.w.sound.play('whistle');
     const show = this.mode === 'won' ? 10 : 5; // after the last radio line
     if (before < show && this.end >= show) {
       const m = Math.floor(this.time / 60), sec = Math.floor(this.time % 60).toString().padStart(2, '0');
       this.w.ui.end(this.mode as 'won' | 'lost', this.mode === 'won'
-        ? [this.tapes.size===3?'Baba’s last call played on a loop for six years. Tonight, someone finally heard the whole thing.':'The valley has its warning. Recover all three recordings with R to learn why Baba cut the line.', `Time on the mountain: ${m} min ${sec} s`]
-        : [`${this.done} of 3 relays running when the light went out.`, 'Use Continue from the title to return to your last checkpoint.'], this.mode==='won' && this.tapes.size===3?'The last recording':'');
+        ? [this.tapes.size===3?'At first light, two whistles rose from the rescue truck. This time, Arjun whistled back.':'Mira is still missing. Recover all three recordings with R before transmitting to guide the rescue team.', `Time on the mountain: ${m} min ${sec} s`]
+        : [`${this.done} of 3 relays running when the light went out.`, 'Use Continue from the title to return to your last checkpoint.'], this.mode==='won' && this.tapes.size===3?'Two whistles':'');
       this.w.ui.show(this.mode as 'won' | 'lost');
     }
   }

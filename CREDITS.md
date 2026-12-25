@@ -1,7 +1,9 @@
 # Credits
 
-All downloaded assets come from [Poly Haven](https://polyhaven.com) and are CC0 (public domain).
-They were resized, simplified and compressed for this game. Everything else, including all sound, is generated in code.
+Arjun uses the MakeHuman Community hm08 mesh and rig, a polo by Namuhekam and cargo pants by Cortu Johnstone. The model metadata lists these assets as CC0.
+
+The environment assets below come from [Poly Haven](https://polyhaven.com) and are CC0 (public domain).
+They were resized, simplified and compressed for this game.
 
 | Asset | Kind | Licence |
 |---|---|---|

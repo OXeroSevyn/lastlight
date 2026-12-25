@@ -31,9 +31,11 @@ export class Hands {
   private readonly offset = new THREE.Vector3();
   private current: Item | null = null;
   private raise = 0;
+  private swing=new THREE.Vector2();
+  private angularSpeed=new THREE.Vector2();
+  private velocity=new THREE.Vector2();
   private lit = 0;
   private itemUp = 0;
-  private frame = 0;
 
   constructor(scene: THREE.Scene, private readonly camera: THREE.PerspectiveCamera, source: Record<Item, THREE.Object3D>) {
     const body = model('Lantern_01');
@@ -75,7 +77,7 @@ export class Hands {
   get heldItem() { return this.current; }
   show(item: Item): void { if (this.current) this.carried[this.current].visible = false; this.current = item; this.carried[item].visible = true; this.itemUp = 0; }
   hide(item: Item): void { this.carried[item].visible = false; if (this.current === item) this.current = null; }
-  reset(): void { this.lantern = false; this.raise = this.lit = 0; for (const k of ['fuse', 'can', 'coil'] as const) this.carried[k].visible = false; this.current = null; this.rig.quaternion.copy(this.camera.quaternion); }
+  reset(): void { this.swing.set(0,0); this.angularSpeed.set(0,0); this.velocity.set(0,0); this.lantern = false; this.raise = this.lit = 0; for (const k of ['fuse', 'can', 'coil'] as const) this.carried[k].visible = false; this.current = null; this.rig.quaternion.copy(this.camera.quaternion); }
 
   update(dt: number, player: Player, active:boolean): void {
     const t = U.time.value, a = player.sway;
@@ -93,7 +95,19 @@ export class Hands {
     // On a narrow screen both hands move in, so they stay in the picture
     const half = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * this.camera.aspect;
     this.lamp.position.set(-Math.min(0.34, half * 0.42) + Math.sin(player.phase) * 0.012 * a, -0.18 - (1 - this.raise) * 0.5 + Math.sin(player.phase * 2) * 0.009 * a, -0.81);
-    this.lamp.rotation.set(Math.sin(player.phase * 2) * 0.05 * a, player.third ? .43 : -.09, Math.sin(player.phase) * 0.09 * a + Math.sin(t * 1.3) * 0.012);
+    // Damped pendulum around the actual handle. Sudden stops and turns
+    // continue to move the lamp without separating it from the grip.
+    const h=THREE.MathUtils.clamp(dt,.001,.06);
+    const ax=THREE.MathUtils.clamp((player.strafe-this.velocity.x)/h-player.turnRate*player.forward,-9,9);
+    const az=THREE.MathUtils.clamp((player.forward-this.velocity.y)/h+player.turnRate*player.strafe,-9,9);
+    this.velocity.set(player.strafe,player.forward);
+    const sub=Math.ceil(h*100),step=h/sub;
+    for(let i=0;i<sub;i++){
+      this.angularSpeed.x+=step*(-48*this.swing.x-6.5*this.angularSpeed.x-az*1.9+Math.sin(player.phase*2)*a*3);
+      this.angularSpeed.y+=step*(-48*this.swing.y-6.5*this.angularSpeed.y-ax*1.9+Math.sin(player.phase)*a*3.8);
+      this.swing.addScaledVector(this.angularSpeed,step).clampLength(0,.33);
+    }
+    this.lamp.rotation.set(this.swing.x,player.third ? .43 : -.09,this.swing.y+Math.sin(t*1.3)*.012);
     const breath = Math.sin(BREATH.age.value*Math.PI*2);
     this.lamp.position.y += breath*.007*(1+player.exertion);
     this.itemUp += (1 - this.itemUp) * (1 - Math.exp(-dt * 6));
@@ -121,15 +135,14 @@ export class Hands {
     }
     this.chimney.opacity = .14+.45*this.lit*flick;
 
-    this.spot.position.copy(this.lamp.position);
-    this.spot.position.y -= .14;
+    this.spot.position.set(0,-.14,0).applyQuaternion(this.lamp.quaternion).add(this.lamp.position);
     this.flame.visible = this.lit > 0.05;
     this.flame.scale.setScalar(0.7 + this.lit * 0.3 * flick);
     this.flame.getWorldPosition(this.lightCenter);
     this.spot.intensity = 30 * this.lit * flick;
     this.glow = this.lit * flick;
     LAMP.value = this.lit;
-    // The lamp's shadow is redrawn every other frame, and not at all while it is out
-    this.spot.shadow.needsUpdate = this.lit > 0.02 && (this.frame++ & 1) === 1;
+    // A moving lamp needs the current pose in its shadow map.
+    this.spot.shadow.needsUpdate = this.lit > 0.02;
   }
 }

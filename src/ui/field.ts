@@ -11,9 +11,9 @@ const names = ['fuse','fuel can','cable spool'];
 const tasks = ['Seat the fuse','Fill the tank','Connect the cable'];
 const carrier = { A:87.6, B:102.4, C:94.8 };
 const tapes = {
-  A:'“I left the recorder on the emergency loop. If the line goes dead, it plays my last call. You were eight when you helped me wire it.”',
-  B:'“They ran the quarry blast wire through our conduit. I cut the ridge cable myself. One spark and the whole slope comes down.”',
-  C:'“Arjun, if this reaches you, send the blast log with the warning. The village deserves to know why I stayed.”',
+  A:'“Two whistles, little brother. Remember? I followed the cable down to the quarry. The entrance caved in behind me.”',
+  B:'“They ran the blast wire through our conduit. I cut the ridge line before they could fire it. Warn the village, Arjun.”',
+  C:'“I’m in the pump room below the north shaft. The blast log has the escape route. Send it to Valley Control.”',
 };
 const label = (e:HTMLElement,text:string) => { if(e.textContent!==text)e.textContent=text; };
 const radians=Math.PI/180;
@@ -192,7 +192,7 @@ export class Field {
     const saved=this.g.tapes.has(k);
     label(this.get('bandName'),'Relay '+k);label(this.get('readout'),channel(this.dial));
     label(this.get('signal'),saved?'Archived   /   '+channel(carrier[k])+'   ·   '+this.g.tapes.size+' of 3':!online?'No carrier  /  repair relay '+k:good?'Carrier locked   /   Hold E to record':(error>0?'Tune higher  →':'←  Tune lower')+'   /   '+Math.round(strength*100)+'%');
-    label(this.get('record'),saved?tapes[k]:online?'Match the two traces. Use short taps for fine tuning.':'Each working relay carries a piece of the 05:12 call. Select a live relay to recover it.');
+    label(this.get('record'),saved?tapes[k]:online?'Match the two traces. Use short taps for fine tuning.':'Each working relay carries a piece of Mira’s 05:12 call. Select a live relay to recover it.');
     this.get('statusLine i').style.transform='scaleX('+(saved?1:this.lock)+')';
     const c=this.tapeCanvas.getContext('2d')!;
     c.clearRect(0,0,1200,268);
@@ -243,7 +243,7 @@ export class Field {
     if(done!==this.previous){
       this.previous=done;this.pulse=6;
       const next=relays.find(k=>relay[k]===2&&!tapes.has(k));
-      this.note=next?'Relay '+next+'   /   Signal found    ·    R  Tune in':'';
+      this.note=next?'Relay '+next+'   /   Mira’s signal    ·    R  Tune in':'';
     }
     this.pulse-=dt;this.extra.hidden=this.pulse<=0||done===tapes.size;
     label(this.extra,this.note);

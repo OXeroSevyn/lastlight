@@ -1,0 +1,7 @@
+Directional movement curves adapted from Carnegie Mellon University Graphics
+Lab Motion Capture Database recordings 132_13 (walking backward), 69_42
+(sideways walk) and 69_16 (turn in place). Collection funded by NSF #0196217.
+https://mocap.cs.cmu.edu/
+BVH conversion by Bruce Hahne, mirrored at https://github.com/una-dinosauria/cmu-mocap
+The data may be used in commercial products. Direct resale of motion data,
+including converted motion data, is prohibited.

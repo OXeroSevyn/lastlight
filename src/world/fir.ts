@@ -244,7 +244,7 @@ const boughMap = (): THREE.DataTexture => (boughs ??= boughTexture());
 const occlusion = (): N => T.varying(T.attribute('occ', 'float'));
 
 /**
- * Dithered hand-over between detail levels. The pattern moves every frame, so the smoothing pass turns it into a blend.
+ * Dithered hand-over between detail levels. Keep the screen-space pattern stable during camera motion.
  * Shadows switch in one step, because a pattern there would let sparks of sun through.
  */
 // Keep the shader transition and the CPU instance selection on the same distance scale.

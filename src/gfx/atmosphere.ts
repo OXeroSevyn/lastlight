@@ -9,22 +9,19 @@ import { clamp, lerp, smooth } from '../world/noise';
 
 (SunLight as unknown as { registerNode(n: unknown): void }).registerNode(SunLightNode);
 
-/**
- * Soft shadow edges, as three.js does them, except that the scattered samples turn a little every frame.
- * With a fixed pattern the same few pixels always miss the shadow and show as bright dots.
- */
+/** Spatial penumbra with a stable sample pattern. */
 const softShadow = T.Fn(({ depthTexture, shadowCoord, shadow, depthLayer }: N) => {
   const reach = T.reference('radius', 'float', shadow).div(T.reference('mapSize', 'vec2', shadow));
   const turn = T.interleavedGradientNoise(T.screenCoordinate.xy.add(U.dither)).mul(Math.PI * 2);
   let sum: N = T.float(0);
-  for (let i = 0; i < 5; i++) {
-    let depth = T.texture(depthTexture, shadowCoord.xy.add(T.vogelDiskSample(i, 5, turn).mul(reach)));
+  for (let i = 0; i < 8; i++) {
+    let depth = T.texture(depthTexture, shadowCoord.xy.add(T.vogelDiskSample(i, 8, turn).mul(reach)));
     if (depthTexture.isArrayTexture) depth = depth.depth(depthLayer);
     sum = sum.add(depth.compare(shadowCoord.z));
   }
-  if (LOOK.cel) return T.smoothstep(0.3, 0.7, sum.div(5));
-  // One sample in five finding a gap between needles is a speck, not a patch of sun
-  return sum.div(5).sub(0.2).div(0.8).max(0);
+  if (LOOK.cel) return T.smoothstep(0.3, 0.7, sum.div(8));
+  // One sample in eight finding a gap between needles is a speck, not a patch of sun
+  return sum.div(8).sub(0.125).div(0.875).max(0);
 });
 
 /** Fog colour for a view direction: cool away from the sun, warm around it. */
@@ -36,11 +33,11 @@ const haze = (dir: N): N => {
 type Key = { s: number; elev: number; sun: number; sunColor: number; dim: number; grey: number; cloud: number; cloudDensity: number; fog: number; glow: number; density: number; low: number; exposure: number; env: number };
 /** The storm as a series of looks. Everything between two rows is blended. */
 const LOOKS: Key[] = [
-  { s: 0.0, elev: 12.5, sun: 6.2, sunColor: 0xffd0a0, dim: 1.0, grey: 0.0, cloud: 0.42, cloudDensity: 0.45, fog: 0x8fa3b4, glow: 0xf0c49a, density: 0.0006, low: 0.0032, exposure: 1.02, env: 0.62 },
-  { s: 0.33, elev: 7.5, sun: 5.0, sunColor: 0xffb070, dim: 0.86, grey: 0.18, cloud: 0.6, cloudDensity: 0.62, fog: 0x8793a0, glow: 0xf0aa72, density: 0.0011, low: 0.0065, exposure: 1.18, env: 0.7 },
+  { s: 0.0, elev: 12.5, sun: 6.2, sunColor: 0xffd4a6, dim: 1.0, grey: 0.0, cloud: 0.42, cloudDensity: 0.45, fog: 0x89a4bc, glow: 0xf0c49a, density: 0.00085, low: 0.0054, exposure: 1.02, env: 0.69 },
+  { s: 0.33, elev: 7.5, sun: 5.0, sunColor: 0xffb070, dim: 0.86, grey: 0.18, cloud: 0.6, cloudDensity: 0.62, fog: 0x849ab0, glow: 0xf0aa72, density: 0.00145, low: 0.009, exposure: 1.18, env: 0.7 },
   { s: 0.6, elev: 4, sun: 1.1, sunColor: 0xff9a5c, dim: 0.42, grey: 0.62, cloud: 0.86, cloudDensity: 0.85, fog: 0x5c666f, glow: 0x7b6c60, density: 0.0034, low: 0.012, exposure: 1.8, env: 0.9 },
-  { s: 0.85, elev: 2.5, sun: 0.0, sunColor: 0x8090a0, dim: 0.13, grey: 0.9, cloud: 0.97, cloudDensity: 1, fog: 0x373d43, glow: 0x394046, density: 0.0075, low: 0.015, exposure: 2.05, env: 1 },
-  { s: 1.0, elev: 2, sun: 0.0, sunColor: 0x8090a0, dim: 0.06, grey: 1, cloud: 1, cloudDensity: 1, fog: 0x242a2f, glow: 0x242a2f, density: 0.0105, low: 0.018, exposure: 2.5, env: 1.1 },
+  { s: 0.85, elev: 2.5, sun: 0.0, sunColor: 0x8090a0, dim: 0.13, grey: 0.9, cloud: 0.97, cloudDensity: 1, fog: 0x35404d, glow: 0x394046, density: 0.0075, low: 0.015, exposure: 2.05, env: 1 },
+  { s: 1.0, elev: 2, sun: 0.0, sunColor: 0x8090a0, dim: 0.06, grey: 1, cloud: 1, cloudDensity: 1, fog: 0x222b36, glow: 0x242a2f, density: 0.0105, low: 0.018, exposure: 2.5, env: 1.1 },
 ];
 
 const ca = new THREE.Color(), cb = new THREE.Color();

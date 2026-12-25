@@ -237,7 +237,7 @@
 
 /* Letterbox and subtitles stay independent of the gameplay HUD. */
 .ui .intro {
-  --bar: clamp(28px, 9vh, 120px);
+  --bar: clamp(28px, 10vh, 120px);
   overflow: hidden;
   background: linear-gradient(#080908 var(--bar), transparent var(--bar), transparent 60%, #060706a6 calc(100% - var(--bar)), #080908 calc(100% - var(--bar)));
   color: #fff8e8;
@@ -247,12 +247,15 @@
   position:absolute; top:calc(var(--bar) + 4vh); left:5vw;
   font: 700 clamp(11px, 1.45vmin, 16px) "B612 Mono", monospace;
   letter-spacing:.21em; text-transform:uppercase; text-shadow:0 1px 5px #000;
-  padding:.55em 1em; background:#101213a8; border-left:2px solid #e6b774;
+  color:#ffe2ae; display:flex; align-items:center; gap:1.15em;
+}
+.ui .story-label::before {
+  content:""; width:3em; height:1px; background:currentColor; box-shadow:0 1px 5px #000;
 }
 .ui .story-line {
   position:absolute; bottom:calc(var(--bar) + 3.6vh); left:50%; transform:translateX(-50%);
   font: 400 clamp(17px, 3.1vmin, 32px)/1.35 Georgia, serif;
-  text-align:center; text-wrap:balance; width:min(90%,46em);
+  text-align:center; text-wrap:balance; width:min(88%,34em);
   text-shadow:0 1px 4px #000,0 2px 12px #000;
 }
 .ui button.skip-intro {

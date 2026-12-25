@@ -37,10 +37,11 @@ const preload=`
 `;
 const notices=['LICENSE','Motion-Lab.txt','Motion-Lab-Notices.md','Three.txt','Meshoptimizer.md'].map(name=>readFileSync('public/licenses/stride/'+name,'utf8')).join('\n');
 const sierra=['LICENSE','CREDITS.txt'].map(f=>readFileSync('public/licenses/sierra/'+f,'utf8')).join('\n');
+const mocap=readFileSync('public/licenses/CMU-motion.txt','utf8');
 const meadow=['CREDITS.txt','LICENSE','LICENSE-soil-studio.txt'].map(f=>readFileSync('public/licenses/soil-grass/'+f,'utf8')).join('\n');
 const html=readFileSync('dist/index.html','utf8')
   .replace(/<script type="module"[^>]*><\/script>/,'')
   .replace(/<link rel="stylesheet"[^>]*>/,()=>'<style>'+css+'</style>')
-  .replace('</body>',()=>'<!--\n'+notices+'\n'+sierra+'\n'+meadow+'\n-->\n<script>'+preload+'</script><script type="module">'+js.replace(/<\/script/gi,'<\\/script')+'</script></body>');
+  .replace('</body>',()=>'<!--\n'+notices+'\n'+sierra+'\n'+meadow+'\n'+mocap+'\n-->\n<script>'+preload+'</script><script type="module">'+js.replace(/<\/script/gi,'<\\/script')+'</script></body>');
 writeFileSync('Last-Light-Station.html',html);
 console.log('Embedded',Object.keys(data).length,'game assets in Last-Light-Station.html');

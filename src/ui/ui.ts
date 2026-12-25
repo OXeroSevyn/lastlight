@@ -148,7 +148,7 @@ export class UI {
     const title = el('section', 'title',
       el('div','masthead',el('i','live'), 'VALLEY CONTROL',el('b','',' / '),' SECTOR 07'),
       el('header','wordmark',el('div','sigil'),el('h1','','Last Light', el('span','','Station')),
-        el('p','','Six years after you buried your father, his voice came through the radio.')),
+        el('p','','Your sister vanished three nights ago. At 05:12, she called.')),
       el('div','mainMenu',this.continueButton,start,el('div','options',this.controlsButton,this.titleToggle)),
       this.titleSide,el('footer','band',el('span','','05:12'),el('i'),el('span','','87.6 MHz')));
     title.querySelector('.sigil')!.innerHTML = `<svg viewBox="0 0 168 68" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">

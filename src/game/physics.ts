@@ -102,7 +102,7 @@ export class Physics {
       4.4,true,undefined,undefined,this.capsule);
     if(!hit || hit.normal.y<.74) return null;
     if(ceiling-hit.timeOfImpact<LEVEL-.7 && shore(x,z)<0)return null;
-    return {y:ceiling-hit.timeOfImpact,box:hit.collider.shapeType()===this.r.ShapeType.Cuboid};
+    return {y:ceiling-hit.timeOfImpact,normal:hit.normal,box:hit.collider.shapeType()===this.r.ShapeType.Cuboid};
   }
 
   room(x:number,y:number,z:number) {

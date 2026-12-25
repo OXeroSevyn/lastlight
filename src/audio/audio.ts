@@ -1,7 +1,7 @@
 /** Everything heard in the game, made from filtered noise with the Web Audio API. No samples. */
 
 export type Surface = 'gravel' | 'grass' | 'wood' | 'rock' | 'water';
-export type Cue = 'click' | 'doorOpen' | 'doorClose' | 'pickup' | 'fuse' | 'lever' | 'pour' | 'pull' | 'engineStart' | 'plug' | 'match' | 'drink' | 'static' | 'lantern' | 'paper' | 'lid' | 'land';
+export type Cue = 'click' | 'doorOpen' | 'doorClose' | 'pickup' | 'fuse' | 'lever' | 'pour' | 'pull' | 'engineStart' | 'plug' | 'match' | 'drink' | 'static' | 'whistle' | 'lantern' | 'paper' | 'lid' | 'land';
 export interface P3 { x: number; y: number; z: number }
 export interface Listening {
   eye: P3; yaw: number; pitch: number;
@@ -806,6 +806,18 @@ class Engine {
           this.burst(o, at, 'lowpass', 150, 90, 0.7, 0.13, 0.01, 0.1);
         }
         this.burst(o, t + 1.75, 'bandpass', 1100, 520, 0.8, 0.08, 0.08, 0.8);
+        break;
+      case 'whistle':
+        // A short, breathy signal with a small scoop and a longer second release.
+        for (const [delay, duration, pitch] of [[0,.27,1340],[.42,.38,1315]]) {
+          const at=t+delay, voice=this.ctx.createOscillator(), level=this.gain(0);
+          voice.frequency.setValueCurveAtTime(new Float32Array([.76,.97,1,1.008,1,.99,.91].map(v=>v*pitch)),at,duration);
+          level.gain.setValueCurveAtTime(new Float32Array([0,.019,.036,.031,.032,.018,0]),at,duration);
+          voice.connect(level).connect(o);
+          voice.start(at);
+          this.track(voice,level,at+duration+.01);
+          this.burst(o,at,'bandpass',1130,1450,5,.028,.036,duration);
+        }
         break;
       case 'static':
         this.rough(o, t, rand(0.5, 0.8), 'bandpass', rand(1500, 2100), rand(1300, 2600), 0.8, 0.2, 34, 0.15);
