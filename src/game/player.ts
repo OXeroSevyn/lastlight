@@ -15,6 +15,8 @@ export class Input {
   /** The browser will not capture the mouse. */
   onStuck: () => void = () => undefined;
   private dragging = false;
+  /** This browser never captures the mouse, so clicks count although the pointer is free. */
+  private refused = false;
 
   constructor(private readonly el: HTMLElement, private readonly onRelease: () => void) {
     addEventListener('keydown', (e) => {
@@ -25,8 +27,16 @@ export class Input {
     });
     addEventListener('keyup', (e) => this.down.delete(e.code));
     addEventListener('blur', () => this.down.clear());
-    el.addEventListener('mousedown', () => { if (this.active) { this.dragging = true; if (!this.locked) this.lock(); } });
-    addEventListener('mouseup', () => { this.dragging = false; });
+    el.addEventListener('mousedown', (e) => {
+      if (!this.active) return;
+      this.dragging = true;
+      const code = 'Mouse' + e.button;
+      // The click that captures the mouse is not also a shot
+      if (this.locked || this.refused) { this.down.add(code); this.pressed.add(code); }
+      if (!this.locked) this.lock();
+    });
+    addEventListener('mouseup', (e) => { this.dragging = false; this.down.delete('Mouse' + e.button); });
+    addEventListener('contextmenu', (e) => { if (this.active) e.preventDefault(); });
     addEventListener('mousemove', (e) => {
       if (!this.active || !(this.locked || this.dragging)) return;
       // Some browsers report one huge jump right after capture
@@ -43,7 +53,7 @@ export class Input {
     const refused = () => {
       if (!this.active || this.locked) return;
       if (again) setTimeout(() => { if (this.active && !this.locked) this.lock(false); }, 1300);
-      else this.onStuck();
+      else { this.refused = true; this.onStuck(); }
     };
     try { (this.el.requestPointerLock() as unknown as Promise<void> | undefined)?.catch?.(refused); } catch { refused(); }
   }
@@ -55,6 +65,10 @@ export class Input {
 export class Player {
   readonly feet = new THREE.Vector3();
   readonly eye = new THREE.Vector3();
+  /** The rifle is in both hands, held steady, or at the eye (0 to 1). */
+  armed = false;
+  steady = false;
+  aiming = 0;
   shoulder = false;
   third = false;
   private readonly boom = new THREE.Vector3();
@@ -147,7 +161,7 @@ export class Player {
     this.low = this.physics.crouch(travel?.kind || depth>.6 ? false : frozen ? this.low : input.has('KeyC') && !input.has('KeyG'));
     const f = frozen ? 0 : Number(input.has('KeyW', 'ArrowUp')) - Number(input.has('KeyS', 'ArrowDown'));
     const s = frozen ? 0 : Number(input.has('KeyD', 'ArrowRight')) - Number(input.has('KeyA', 'ArrowLeft'));
-    const len = Math.hypot(f, s) || 1, running = input.has('ShiftLeft', 'ShiftRight') && (f > 0 || (f === 0 && s !== 0)) && !this.low && this.exertion < 0.98;
+    const len = Math.hypot(f, s) || 1, running = input.has('ShiftLeft', 'ShiftRight') && (f > 0 || (f === 0 && s !== 0)) && !this.low && !this.steady && this.exertion < 0.98;
     this.shiftWindow = Math.max(0,this.shiftWindow-dt);
     if (input.took('ShiftLeft') || input.took('ShiftRight')) {
       this.fastSprint = this.shiftWindow>0;
@@ -161,9 +175,10 @@ export class Player {
       const delta = this.yaw - this.bodyYaw;
       const arc = Math.atan2(Math.sin(delta), Math.cos(delta));
       // Lead with the gaze. Ease the pelvis up to speed and brake before alignment.
-      const follow=f || s || Math.abs(arc)>.31 || Math.abs(this.yawVelocity)>.055;
-      const limit=f || s ? 6.2 : 2.65;
-      const requested=follow ? THREE.MathUtils.clamp(arc*(f || s ? 10 : 6),-limit,limit) : 0;
+      const square=this.armed && (this.steady || this.aiming>.1);
+      const follow=square || f || s || Math.abs(arc)>.31 || Math.abs(this.yawVelocity)>.055;
+      const limit=square ? 13 : f || s ? 6.2 : 2.65;
+      const requested=follow ? THREE.MathUtils.clamp(arc*(square ? 16 : f || s ? 10 : 6),-limit,limit) : 0;
       this.yawVelocity=THREE.MathUtils.damp(this.yawVelocity,requested,16,dt);
       this.bodyYaw+=Math.sign(this.yawVelocity)*Math.min(Math.abs(arc),Math.abs(this.yawVelocity*dt));
     }
@@ -172,8 +187,8 @@ export class Player {
     this.sprinting = running && !this.swimming;
     this.backwards = f < 0;
     const ground = this.surface(), wade = ground === 'water' ? 0.55 : 1;
-    const pace=this.fastSprint ? 6.35 : f===0 ? 2.45 : 4.1;
-    const top = this.swimming ? (running?2.05:1.28)*burden : (this.low ? .98 : running ? pace * burden : 1.54) * slow * wade * (f < 0 ? 0.75 : 1);
+    const pace=this.steady ? 1.3 : this.fastSprint ? 6.35 : f===0 ? 2.45 : 4.1;
+    const top = this.swimming ? (running?2.05:1.28)*burden : (this.low ? .98 : running ? pace * burden : this.steady ? 1.12 : 1.54) * slow * wade * (f < 0 ? 0.75 : 1);
     const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
     const wx = ((-sin * f + cos * s) / len) * top, wz = ((-cos * f - sin * s) / len) * top;
     const jump = input.took('Space');
@@ -247,7 +262,8 @@ export class Player {
       const rear = .5 + .5 * Math.cos(this.yaw - this.bodyYaw);
       this.pull=THREE.MathUtils.damp(this.pull,this.swimming?.72:this.crouched?-.12:Math.min(.48,this.speed*.09),5,dt);
       this.bank=THREE.MathUtils.damp(this.bank,this.bob?THREE.MathUtils.clamp(this.turnRate*.028,-.12,.12):0,7,dt);
-      const boom = this.boom.set(.10 + .42 * rear+this.bank,-.20 + .11 * rear+this.pull*.56,1.28 + .54 * rear+this.pull).applyQuaternion(this.camera.quaternion);
+      const near=this.aiming;
+      const boom = this.boom.set(.10 + .42 * rear+this.bank+near*.06,-.20 + .11 * rear+this.pull*.56+near*.07,(1.28 + .54 * rear+this.pull)*(1-.36*near)).applyQuaternion(this.camera.quaternion);
       const length = boom.length();
       const limit = this.physics.cameraDistance(this.eye,boom.normalize(),length);
       this.distance = Math.min(limit,this.distance+dt*5);

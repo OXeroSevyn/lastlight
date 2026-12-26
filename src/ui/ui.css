@@ -272,6 +272,7 @@
 .ui .chapter strong {display:block;font:400 clamp(24px,4.3vmin,58px) Georgia,serif;margin-top:.28em;letter-spacing:.025em}
 
 .dev-talk .hud,.dev-talk .field{visibility:hidden}
+.run-over .ui .dot,.run-over.ui .dot{visibility:hidden}
 .dev-sub{pointer-events:none;position:fixed;inset:0;z-index:15;background:linear-gradient(#080b0b 7%,transparent 7%,transparent 60%,#050706ec 93%,#080b0b 93%);text-align:center;color:#fff5e2;font:clamp(16px,3vh,30px)/1.4 Georgia,serif}
 .dev-sub b,.dev-sub span,.dev-sub small{position:absolute;left:10%;width:80%;text-shadow:0 2px 5px #000}
 .dev-sub b{bottom:23%;font:700 12px monospace;letter-spacing:.22em;color:#ffcf88}

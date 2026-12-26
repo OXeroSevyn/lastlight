@@ -5,6 +5,7 @@ import { model } from '../gfx/assets';
 import { U } from '../gfx/world-uniforms';
 import { LAMP, BREATH, buildBreath } from '../world/weather';
 import type { Player } from './player';
+import type { Held } from './weapon';
 
 // Contact points in the original prop meshes, before scale and rotation.
 const contact = {
@@ -17,6 +18,8 @@ const contact = {
 export class Hands {
   readonly actor = new Technician();
   lantern = false;
+  /** The rifle, once Arjun has one. */
+  held: Held | null = null;
   /** How strongly the lantern lights what is around the player, for the shared fill light. */
   glow = 0;
   readonly lightCenter = new THREE.Vector3();
@@ -87,9 +90,12 @@ export class Hands {
       if (this.rig.quaternion.angleTo(this.camera.quaternion) > 0.5) this.rig.quaternion.slerp(this.camera.quaternion, 0.6);
       this.rig.quaternion.slerp(this.camera.quaternion, 1 - Math.exp(-dt * 15));
     }
-    const stowed=player.swimming || !!player.traversal?.handsBusy;
+    // Both hands on the rifle: the lantern hangs from the belt and still burns
+    const armed=player.armed || (this.held?.raise ?? 0)>.05;
+    const stowed=player.swimming || !!player.traversal?.handsBusy || armed;
+    const belt=armed && !player.swimming;
     this.raise += ((this.lantern && !stowed ? 1 : 0) - this.raise) * (1 - Math.exp(-dt * 6));
-    this.lit += ((this.lantern && this.raise > 0.4 ? 1 : 0) - this.lit) * (1 - Math.exp(-dt * 5));
+    this.lit += ((this.lantern && (belt || this.raise > 0.4) ? 1 : 0) - this.lit) * (1 - Math.exp(-dt * 5));
     const flick = 0.93 + Math.sin(t * 12.7) * 0.035 + Math.sin(t * 7.3 + 1) * 0.035;
     this.lamp.visible = active && !stowed && this.raise > 0.01;
     // On a narrow screen both hands move in, so they stay in the picture
@@ -114,7 +120,12 @@ export class Hands {
     const depth = this.current === 'fuse' ? .46 : .64;
     const handY = this.current==='can' ? -.315 : this.current==='fuse' ? -.145 : -.21;
     this.target.set(Math.min(.30, half*.62*depth), handY-(1-this.itemUp)*.4 + Math.sin(player.phase*2+.5)*.011*a, -depth);
-    this.actor.update(dt,player,player.third,active,stowed?0:this.raise,this.rig,this.lamp,stowed?null:this.current,this.target);
+    this.actor.update(dt,player,player.third,active,stowed?0:this.raise,this.rig,this.lamp,stowed?null:this.current,this.target,this.held);
+    if(belt && active){
+      this.lamp.visible=this.lantern && player.third;
+      this.lamp.position.set(-.21,(player.crouched?-.33:-.62),.02);
+      this.lamp.rotation.set(this.swing.x,.43,this.swing.y);
+    }
     if (this.current) {
       const o = this.carried[this.current];
       o.visible=active && !stowed;
@@ -136,6 +147,7 @@ export class Hands {
     this.chimney.opacity = .14+.45*this.lit*flick;
 
     this.spot.position.set(0,-.14,0).applyQuaternion(this.lamp.quaternion).add(this.lamp.position);
+    if(belt && !player.third)this.spot.position.set(-.2,-.34,-.12);
     this.flame.visible = this.lit > 0.05;
     this.flame.scale.setScalar(0.7 + this.lit * 0.3 * flick);
     this.flame.getWorldPosition(this.lightCenter);

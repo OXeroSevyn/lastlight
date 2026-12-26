@@ -1,7 +1,8 @@
 /** Everything heard in the game, made from filtered noise with the Web Audio API. No samples. */
 
 export type Surface = 'gravel' | 'grass' | 'wood' | 'rock' | 'water';
-export type Cue = 'click' | 'doorOpen' | 'doorClose' | 'pickup' | 'fuse' | 'lever' | 'pour' | 'pull' | 'engineStart' | 'plug' | 'match' | 'drink' | 'static' | 'whistle' | 'lantern' | 'paper' | 'lid' | 'land';
+export type Cue = 'click' | 'doorOpen' | 'doorClose' | 'pickup' | 'fuse' | 'lever' | 'pour' | 'pull' | 'engineStart' | 'plug' | 'match' | 'drink' | 'static' | 'whistle' | 'lantern' | 'paper' | 'lid' | 'land'
+  | 'shot' | 'shotFar' | 'shotHeavy' | 'boltOpen' | 'boltClose' | 'round' | 'dry' | 'ricochet' | 'impact' | 'glass' | 'hurt' | 'body' | 'swing' | 'whistle1' | 'phone' | 'train' | 'horn' | 'bell' | 'carStart' | 'shutter' | 'ignite' | 'blackout';
 export interface P3 { x: number; y: number; z: number }
 export interface Listening {
   underwater?:boolean; score?:number;
@@ -866,6 +867,106 @@ class Engine {
           this.burst(o,at,'bandpass',1130,1450,5,.028,.036,duration);
         }
         break;
+      case 'whistle1': {
+        // One breath, further off than the pair and a little unsteady.
+        const voice=this.ctx.createOscillator(), level=this.gain(0);
+        voice.frequency.setValueCurveAtTime(new Float32Array([.8,.97,1,1.004,.998,1.01,1,.985,.9].map(v=>v*1328)),t,.62);
+        level.gain.setValueCurveAtTime(new Float32Array([0,.014,.024,.021,.026,.022,.019,.009,0]),t,.62);
+        voice.connect(level).connect(o); voice.start(t); this.track(voice,level,t+.64);
+        this.burst(o,t,'bandpass',1130,1400,5,.02,.05,.6);
+        break;
+      }
+      case 'shot': // the player's own rifle: crack, body, then the valley answers
+        this.burst(o, t, 'highpass', 1500, 900, 0.5, 1.5, 0.0006, 0.09);
+        this.burst(o, t, 'bandpass', 820, 240, 0.5, 1.7, 0.0008, 0.22);
+        this.thump(o, t, 128, 34, 1.5, 0.34);
+        this.ring(o, t + 0.012, 1900, 8, 0.3);
+        this.roll(this.sky[0], t + 0.09, 2.3, 900, 160, 0.5); this.roll(this.sky[1], t + 0.24, 2.9, 620, 110, 0.42);
+        break;
+      case 'shotFar': case 'shotHeavy': {
+        const heavy = cue === 'shotHeavy', d = p ? Math.hypot(p.x - this.eye.x, p.z - this.eye.z) : 30, far = clamp01(d / 90), at = t + d / 340;
+        this.burst(o, at, 'highpass', lerp(1900, 900, far), 700, 0.5, lerp(3.2, 1.6, far), 0.0008, 0.07);
+        this.burst(o, at, 'bandpass', heavy ? 420 : 700, 180, 0.5, heavy ? 6 : 4, 0.001, heavy ? 0.34 : 0.2);
+        this.thump(o, at, heavy ? 92 : 118, 32, heavy ? 3.6 : 2.4, 0.3);
+        this.roll(this.sky[chance(.5) ? 0 : 1], at + 0.12, 2.1, 620, 110, lerp(0.34, 0.2, far));
+        break;
+      }
+      case 'boltOpen':
+        this.ring(o, t, 1750, 9, 0.3); this.burst(o, t, 'bandpass', 2300, 1700, 1, 0.14, 0.001, 0.04);
+        this.rough(o, t + 0.05, 0.11, 'bandpass', 2700, 1900, 1.4, 0.16, 90); this.ring(o, t + 0.16, 1180, 8, 0.36);
+        this.ring(o, t + 0.42, 4100, 26, 0.09); this.ring(o, t + 0.5, 3900, 22, 0.05); // the case lands
+        break;
+      case 'boltClose':
+        this.rough(o, t, 0.1, 'bandpass', 1900, 2700, 1.4, 0.15, 90); this.ring(o, t + 0.1, 980, 8, 0.4); this.ring(o, t + 0.17, 1620, 10, 0.26);
+        this.burst(o, t + 0.1, 'lowpass', 420, 220, 0.8, 0.2, 0.001, 0.05);
+        break;
+      case 'round':
+        this.ring(o, t, 3100, 20, 0.12); this.rough(o, t + 0.02, 0.09, 'bandpass', 2300, 2900, 1.6, 0.1, 80); this.ring(o, t + 0.13, 1400, 9, 0.3);
+        break;
+      case 'dry':
+        this.ring(o, t, 1500, 9, 0.34); this.burst(o, t, 'lowpass', 500, 300, 0.8, 0.1, 0.001, 0.03);
+        break;
+      case 'ricochet': {
+        if (this.live.size >= MAX_VOICES) break;
+        const s = this.ctx.createOscillator(), g = this.gain(0), f = rand(1700, 2900), len = rand(0.24, 0.5);
+        s.type = 'triangle'; s.frequency.setValueAtTime(f, t); s.frequency.exponentialRampToValueAtTime(f * rand(0.35, 0.6), t + len);
+        g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.16, t + 0.004); g.gain.exponentialRampToValueAtTime(0.001, t + len);
+        s.connect(g).connect(o); s.start(t); this.track(s, g, t + len + 0.02);
+        this.burst(o, t, 'highpass', 2400, 1800, 0.6, 0.5, 0.0006, 0.04);
+        break;
+      }
+      case 'impact':
+        this.burst(o, t, 'bandpass', rand(700, 1700), 420, 0.6, 0.85, 0.0006, 0.08); this.burst(o, t, 'lowpass', 260, 120, 0.7, 0.7, 0.001, 0.08);
+        for (let i = 0; i < 4; i++) this.burst(o, t + rand(0.04, 0.3), 'bandpass', rand(1800, 4200), 2000, 1.4, 0.1, 0.001, 0.03);
+        break;
+      case 'glass':
+        this.burst(o, t, 'highpass', 3200, 2400, 0.5, 1.3, 0.0006, 0.16);
+        for (let i = 0; i < 15; i++) this.ring(o, t + rand(0, 0.7) ** 1.5, rand(2400, 7200), rand(18, 40), rand(0.08, 0.34));
+        break;
+      case 'hurt':
+        this.thump(o, t, 96, 38, 0.9, 0.24); this.burst(o, t, 'lowpass', 480, 160, 0.7, 0.7, 0.002, 0.13);
+        this.rough(o, t + 0.05, 0.4, 'bandpass', 620, 420, 3, 0.16, 26, 0.2);
+        break;
+      case 'body':
+        this.burst(o, t, 'lowpass', 190, 80, 0.8, 0.9, 0.006, 0.22); this.rough(o, t + 0.02, 0.3, 'bandpass', 1500, 900, 0.7, 0.16, 60);
+        this.burst(o, t + 0.24, 'lowpass', 160, 70, 0.8, 0.5, 0.006, 0.18);
+        break;
+      case 'swing':
+        this.burst(o, t, 'bandpass', 420, 900, 0.7, 0.24, 0.05, 0.12); this.burst(o, t + 0.12, 'lowpass', 340, 130, 0.8, 0.8, 0.001, 0.1);
+        break;
+      case 'phone':
+        for (const at of [0, 0.62]) for (let i = 0; i < 9; i++) { this.ring(o, t + at + i * 0.045, 1320, 40, 0.32); this.ring(o, t + at + i * 0.045 + 0.02, 1660, 40, 0.26); }
+        break;
+      case 'train': case 'horn': {
+        // A steam whistle chord, or a small two-tone electric horn.
+        const train = cue === 'train', len = train ? 1.7 : 0.26;
+        for (const f of train ? [392, 494, 587, 740] : [430, 512]) {
+          if (this.live.size >= MAX_VOICES) break;
+          const v = this.ctx.createOscillator(), g = this.gain(0), tone = this.filter('lowpass', train ? 1700 : 2300, 0.7);
+          v.type = train ? 'triangle' : 'square'; v.frequency.setValueAtTime(f * (train ? 0.94 : 1), t); v.frequency.linearRampToValueAtTime(f, t + 0.12);
+          g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(train ? 0.13 : 0.07, t + 0.05); g.gain.setValueAtTime(train ? 0.12 : 0.07, t + len - 0.1); g.gain.linearRampToValueAtTime(0, t + len + (train ? 0.35 : 0.04));
+          v.connect(tone).connect(g).connect(o); v.start(t); this.track(v, g, t + len + 0.4);
+        }
+        if (train) this.burst(o, t, 'bandpass', 2300, 1800, 0.7, 0.12, 0.08, 0.5, len);
+        break;
+      }
+      case 'bell':
+        this.ring(o, t, 2350, 45, 0.24); this.ring(o, t + 0.13, 2350, 45, 0.2);
+        break;
+      case 'carStart':
+        for (let i = 0; i < 9; i++) this.burst(o, t + i * 0.085, 'bandpass', 210, 150, 2.4, 0.7, 0.012, 0.07);
+        this.rough(o, t + 0.8, 1.5, 'lowpass', 230, 120, 0.7, 1.1, 42, 0.5); this.thump(o, t + 0.8, 72, 44, 0.8, 0.6);
+        break;
+      case 'shutter':
+        this.rough(o, t, 1.15, 'bandpass', 1500, 2300, 0.7, 0.4, 46, 0.25); this.ring(o, t + 1.16, 280, 7, 0.7); this.burst(o, t + 1.16, 'lowpass', 300, 120, 0.8, 0.7, 0.001, 0.12);
+        break;
+      case 'ignite':
+        this.burst(o, t, 'lowpass', 620, 150, 0.6, 1.4, 0.05, 0.9); this.burst(o, t, 'bandpass', 900, 2100, 0.5, 0.4, 0.03, 0.5);
+        break;
+      case 'blackout':
+        this.ring(o, t, 190, 8, 0.8); this.ring(o, t + 0.03, 940, 9, 0.4); this.rough(o, t + 0.04, 0.35, 'highpass', 2600, 1500, 0.5, 0.24, 80, 0);
+        this.thump(o, t + 0.05, 62, 26, 0.8, 1.3);
+        break;
       case 'static':
         this.rough(o, t, rand(0.5, 0.8), 'bandpass', rand(1500, 2100), rand(1300, 2600), 0.8, 0.2, 34, 0.15);
         this.rough(o, t + 0.04, 0.45, 'bandpass', 700, 480, 4, 0.12, 14, 0);
@@ -892,6 +993,15 @@ class Engine {
         this.burst(o, t + 0.05, 'bandpass', 2300, 1500, 0.6, 0.06, 0.03, 0.16); // coat and pack
         break;
     }
+  }
+
+  /** A recorded line. Without a place it is heard close by, like a radio in the hand. */
+  speak(buf: AudioBuffer, p: P3 | undefined, level: number): () => void {
+    const src = this.ctx.createBufferSource(), g = this.gain(level);
+    src.buffer = buf; src.connect(g).connect(p ? this.at(p) : this.near);
+    src.start();
+    this.track(src, g, this.ctx.currentTime + buf.duration + 0.1);
+    return () => { if (this.live.has(src)) src.stop(); };
   }
 
   private latch(o: AudioNode, t: number): void {
@@ -1021,5 +1131,23 @@ export class Sound {
   /** Like `play`, but `hush` can cut it short. */
   playHeld(cue: Cue, at?: P3): void { const e = this.open; e?.hold(() => e.play(cue, at)); }
   hush(): void { this.open?.hush(); }
+  private readonly clips = new Map<string, ArrayBuffer | AudioBuffer>();
+  /** Fetches spoken lines ahead of time. They are decoded the first time they are needed. */
+  async lines(ids: string[]): Promise<void> {
+    await Promise.all(ids.map(async (id) => {
+      const res = await fetch(import.meta.env.BASE_URL + 'assets/audio/ch1/' + id + '.mp3');
+      if (res.ok) this.clips.set(id, await res.arrayBuffer());
+    }));
+  }
+  /** Says a line and returns a way to cut it off. */
+  speak(id: string, at?: P3, level = 1): () => void {
+    let stop = quiet, off = false;
+    const e = this.open, clip = this.clips.get(id);
+    if (!e || !clip) return quiet;
+    const go = (b: AudioBuffer) => { if (!off) stop = e.speak(b, at, level); };
+    if (clip instanceof AudioBuffer) go(clip);
+    else void e.ctx.decodeAudioData(clip.slice(0)).then((b) => { this.clips.set(id, b); go(b); }).catch(quiet);
+    return () => { off = true; stop(); };
+  }
   reset(): void { this.engine?.reset(); }
 }

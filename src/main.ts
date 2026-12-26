@@ -1,3 +1,6 @@
+import { buildChapter } from './world/chapter';
+import { buildCity } from './world/city';
+import { Story } from './game/story';
 import { buildTimberYard } from './world/timber-yard';
 import * as THREE from 'three/webgpu';
 import { Sound } from './audio/audio';
@@ -68,6 +71,7 @@ function startIntro():void {
   ui.show('intro');
 }
 function enterCabin():void {
+  if (game?.story.skip()) return;
   if (!intro || !game || !input) return;
   const arrived=intro.shot===5;
   intro = null;
@@ -79,7 +83,7 @@ function enterCabin():void {
   play();
 }
 addEventListener('keydown',e=>{
-  if (intro && !e.repeat && (e.code==='Escape' || e.code==='Space')) {
+  if ((intro || game?.story?.cut) && !e.repeat && (e.code==='Escape' || e.code==='Space')) {
     e.preventDefault();
     enterCabin();
   }
@@ -88,6 +92,7 @@ const ui = new UI(root, settings, look, {
   start: startIntro, skip: enterCabin,
   continueRun: () => { if(game) { void sound.start(); game.restore(); play(); } },
   resume: () => { if (game) {game.mode = 'play';game.ranger.pause(false);} play(); },
+  retry: () => { if(game) { void sound.start(); game.restore(); play(); } },
   restart: () => { void sound.start(); game?.begin(); play(); },
   title: () => { if (!game) return; game.reset(); game.mode = 'title'; game.weather(.47); input!.active = false; sound.resume(); ui.show('title'); },
   change: (s) => { Object.assign(settings, s); applySettings(); },
@@ -125,14 +130,19 @@ async function boot(): Promise<void> {
   buildTimberYard(b);
   buildPier(b);
   const lake=buildLake(scene);
-  scene.add(b.build(), cabin.group, sites.group);
+  const chapter = buildChapter(b, cabin.floor, vegetation.trees);
+  scene.add(b.build(), cabin.group, sites.group, chapter.group);
+  // The street stands far beyond the valley and is only shown when the story gets there
+  const town = new Builder(), city = buildCity(town);
+  city.group.add(town.build()); scene.add(city.group);
+  city.doorBody += b.bodies.length;
   const indoors = (p: THREE.Vector3) => Math.abs(p.x) < 3 && Math.abs(p.z) < 2.45;
   const moving = [cabin.door, ...cabin.lampParts, sites.lid, sites.fuse, sites.can, sites.coil, sites.fire.flame, sites.stoveFlame, sites.A.lever, sites.A.fuse, sites.B.starter, sites.B.body, sites.C.crank, sites.C.needle, sites.C.cable];
   const beacons: THREE.Object3D[] = [];
   sites.group.traverse((o) => { const m = (o as THREE.Mesh).material; if (m === sites.A.lamp || m === sites.B.lamp || m === sites.C.lamp) beacons.push(o); });
   const detail = new Detail().add(cabin.group, (p) => (indoors(p) ? 26 : 60), moving).add(sites.group, () => 60, [...moving, ...beacons]);
   const physics = await physicsReady;
-  physics.addBoxes(b.bodies); physics.addTrees(vegetation.trees); physics.addRocks(vegetation.rocks); physics.setDoor(cabin.doorBody);
+  physics.addBoxes(b.bodies); physics.addBoxes(town.bodies); cabin.windows.forEach((k, i) => physics.pane(k.body, i)); physics.addTrees(vegetation.trees); physics.addRocks(vegetation.rocks); physics.setDoor(cabin.doorBody);
   const player = new Player(physics, cam, { y: cabin.floor, hx: 3.2, z0: -2.7, z1: 4.8 });
   input = new Input(canvas, pause);
   input.onStuck = () => ui.caption(null, 'Click the picture to look around.', 4, true);
@@ -145,7 +155,10 @@ async function boot(): Promise<void> {
   U.interiorAO.value = 0.42;
   const world: World = { camera: cam, scene, atmosphere, cabin, sites, physics, player, input, sound, ui, settings, calm: matchMedia('(prefers-reduced-motion: reduce)').matches };
   const g = (game = new Game(world));
-  await Promise.all([g.hands.actor.load(scene),g.ranger.load()]);
+  const story = new Story(world, g, vegetation.trees, chapter, city);
+  await Promise.all([g.hands.actor.load(scene),g.ranger.load(),story.load()]);
+  g.attach(story);
+  story.onRide = (on) => { if (on) { input!.active = false; input!.release(); } else { input!.dx = input!.dy = 0; play(); } };
   player.traversal=g.hands.actor.traversal;
   p.setQuality(settings.quality);
   vegetation.density = PRESETS[settings.quality].density;
@@ -265,7 +278,7 @@ async function boot(): Promise<void> {
   if (debug) {
     const nodeFrame = (renderer as unknown as { _nodes: { nodeFrame: { update(): void } } })._nodes.nodeFrame, px = new Uint8Array(4);
     const run = (n: number, dt = 1 / 60) => { for (let i = 0; i < n; i++) { nodeFrame.update(); simulate(dt); draw(dt); if (i % 4 === 3 || i === n - 1) { gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); } } };
-    Object.assign(window, { G: { THREE, scene, lake, camera: cam, atmosphere, vegetation, renderer, pipe: p, game: g, player, physics, input, cabin, sites, U, BREATH, SCREEN, ui, sound, pose, simulate, run, draw, layout, height: layout.height,
+    Object.assign(window, { G: { THREE, scene, lake, camera: cam, atmosphere, vegetation, renderer, pipe: p, game: g, player, physics, input, cabin, sites, story, U, BREATH, SCREEN, ui, sound, pose, simulate, run, draw, layout, height: layout.height,
       stop: () => renderer.setAnimationLoop(null), go: () => renderer.setAnimationLoop(frame),
       bench: (n = 40) => { renderer.setAnimationLoop(null); run(8); const t = performance.now(); run(n); const ms = (performance.now() - t) / n; renderer.setAnimationLoop(frame); return +ms.toFixed(2); } } });
   }

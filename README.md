@@ -1,11 +1,11 @@
 # Last Light Station
 
 A first-person browser game made with three.js and WebGL 2. You are the only technician at a mountain radio
-station. Three relays are down and a storm is due by nightfall. Get them running, then send one message to the
-valley from the station radio before the cold gets to you.
+station. Your sister Mira vanished three nights ago, and at 05:12 she called. Get the three relays running, find out
+where she called from, and hold the station against the men who came for her.
 
-A scripted player that knows the way and runs all the time needs about 5 minutes; a first run at a walk should take
-roughly twice that. There is no timer: the storm grows with each relay you restart.
+This is Chapter One, "Two whistles": the relays, the siege, the old north shaft, and the road down to Siliguri. The
+script is in `story/chapter-1-two-whistles.md`. The game saves at each step, and a death goes back to the last save.
 
 ## Play
 
@@ -23,6 +23,9 @@ Open http://localhost:5210. You need a browser with WebGL 2.
 | E | Use (some actions need the key held) |
 | V | Switch first-person / over-the-shoulder view |
 | F | Lantern |
+| Left mouse, right mouse | Fire, aim (once Dev gives you the rifle) |
+| R | Reload with the rifle out, radio otherwise |
+| 4 | Take out or put away the rifle |
 | Esc | Pause |
 
 If the browser will not capture the mouse, hold a mouse button and drag to look.

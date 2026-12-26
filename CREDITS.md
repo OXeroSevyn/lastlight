@@ -52,6 +52,10 @@ Libraries: three.js (MIT), Rapier (Apache-2.0). Typefaces: B612 and B612 Mono (S
 
 Dev uses Microsoft Rocketbox Police_Male_04_facial, adapted with ranger equipment and materials. Copyright (c) 2020 Microsoft. MIT license in public/licenses/Rocketbox.md. Voice generated with Microsoft David Desktop.
 
+Rana, the raiders, the tea seller and the people of Siliguri also use Microsoft Rocketbox avatars, under the same MIT license. Chapter 1's voices were generated with the text-to-speech voices built into Windows.
+
+The rifle animations come from [Mixamo](https://www.mixamo.com) (Adobe). They are retargeted to the game's characters and are only included as part of the game.
+
 ## [Patch Clouds](https://patch.gg/patch/clouds)
 
 Baked sky panoramas and adapted sky mapping. Stars from the Yale Bright Star Catalogue, 5th Revised Edition.

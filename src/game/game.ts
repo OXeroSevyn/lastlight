@@ -15,12 +15,13 @@ import { loadRun, saveRun, parts, relays, type RelayKey } from './checkpoint';
 import { Valley } from '../world/valley';
 import { Field } from '../ui/field';
 import { Hands } from './hands';
+import type { Story } from './story';
 import type { Physics } from './physics';
 import type { Input, Player } from './player';
 
 type Mode = 'intro' | 'title' | 'play' | 'pause' | 'won' | 'lost';
 type Item = 'fuse' | 'can' | 'coil';
-interface Use {
+export interface Use {
   item?: Item;
   at: THREE.Vector3;
   reach?: number;
@@ -40,7 +41,7 @@ const NAMES: Record<Item, string> = { fuse: 'Fuse', can: 'Fuel can', coil: 'Cabl
 const GREEN = new THREE.Color(0x3dff6e), RED = new THREE.Color(0xff2a10);
 const STORM = [0, 0.36, 0.64, 0.92];
 
-export interface World { camera: THREE.PerspectiveCamera; scene: THREE.Scene; atmosphere: Atmosphere; cabin: Cabin; sites: Sites; physics: Physics; player: Player; input: Input; sound: Sound; ui: UI; settings: Settings; calm: boolean }
+export interface World { camera: THREE.PerspectiveCamera; scene: THREE.Scene; atmosphere: Atmosphere; cabin: Cabin; sites: Sites; physics: Physics; player: Player; input: Input; sound: Sound; ui: UI; settings: Settings; calm: boolean; lantern?: () => boolean }
 
 export class Game {
   mode: Mode = 'title';
@@ -54,6 +55,9 @@ export class Game {
   readonly items: Record<Item, 'world' | 'held' | 'used'> = { fuse: 'world', can: 'world', coil: 'world' };
   readonly ranger:Ranger;
   readonly hands: Hands;
+  story!: Story;
+  /** What belongs to the player and stays in the picture wherever the story goes. */
+  readonly own: THREE.Object3D[];
   private readonly uses: Use[];
   private target: Use | null = null;
   private held = 0;
@@ -98,8 +102,13 @@ export class Game {
   get pullCount(){return this.pulls;}
   get frequency(){return this.hz;}
   get tuneProgress(){return this.tuned/3;}
+  /** The crank is in reach and under the crosshair, so E will turn it. */
+  get atCrank(){return !!this.target?.during;}
   get crateOpen(){return !!this.lidWanted;}
   get reading(){return this.field.open;}
+  showMap(): void { this.field.showMap(); }
+  closeDoor(): void { if (this.doorOpen) { this.doorOpen = false; this.w.sound.play('doorClose', this.w.cabin.doorPoint); } }
+  attach(story: Story): void { this.story = story; this.uses.push(...story.uses); this.own.push(this.hands.actor.root, this.fireLight, this.auxLight, this.valley.porch); this.reset(); }
 
   constructor(private readonly w: World) {
     this.field=new Field(this,w);
@@ -107,7 +116,9 @@ export class Game {
     this.valley=new Valley(w.scene,w.cabin.floor,w.sites);
     const { cabin: c, sites: s, scene } = w;
     scene.add(this.fireLight, this.auxLight);
+    const before = scene.children.length;
     this.hands = new Hands(scene, w.camera, { fuse: s.fuse, can: s.can, coil: s.coil });
+    this.own = scene.children.slice(before);
     this.lidHome.copy(s.lid.position);
     this.listening = {
       eye: w.player.eye, yaw: 0, pitch: 0, wind: 0, rain: 0, indoors: 0, cold: 0, exertion: 0,
@@ -148,11 +159,10 @@ export class Game {
       ui.caption('Valley control', lines[this.done - 1], 7.5);
     };
     return [
-      { at:this.ranger.at,reach:2.8,text:()=> 'Talk to Dev',act:()=>{ui.prompt(null);this.ranger.start(this.tapes.size);} },
+      { at:this.ranger.at,reach:2.8,text:()=>this.story.devSpeaks?'Talk to Dev':null,act:()=>{ui.prompt(null);if(!this.story.talk())this.ranger.start(this.tapes.size);} },
       { at: c.doorPoint, reach: 2.1, text: () => (this.doorOpen ? 'Close the door' : 'Open the door'), act: () => { this.doorOpen = !this.doorOpen; sound.play(this.doorOpen ? 'doorOpen' : 'doorClose', c.doorPoint); } },
-      { at: c.radio, text: () => (this.done === 3 ? (this.tapes.size===3?'Send warning and blast log':'Send warning · '+this.tapes.size+'/3 recordings') : null), hold: 5, start: () => sound.transmit(5), stop: () => sound.hush(), act: () => this.win() },
-      { at: c.radio, text: () => (this.done < 3 ? 'Call valley control' : null), act: () => { sound.play('static', c.radio); ui.caption('Valley control', this.advice(), 7, true); } },
-      { at: c.map, reach: 2.6, text: () => 'Study the map', act: () => this.field.showMap() },
+      { at: c.radio, text: () => (this.story.stage === 'search' ? 'Call valley control' : null), act: () => { sound.play('static', c.radio); ui.caption('Valley control', this.advice(), 7, true); } },
+      { at: c.map, reach: 2.6, text: () => (this.story.stage === 'home' && !this.story.seen.has('cross') ? null : 'Study the map'), act: () => this.field.showMap() },
       { at: c.note, text: () => 'Read the note', act: () => { sound.play('paper', c.note); say('Relay A: fuse blown, spare in the tool shed. Relay B: tank dry, fuel at the old camp. Relay C: cable cut, spool at the north cache.', 10); } },
       { at: c.stove, text: () => (this.stove < 0.75 ? 'Add wood to the stove' : null), hold: 0.9, act: () => { this.stove = 1; sound.play('lid', c.stove); } },
       { at: s.fire.at, reach: 2.4, text: () => (this.camp < 0.25 ? 'Light the fire' : null), hold: 1.6, start: () => sound.play('match', s.fire.at), act: () => { this.camp = 1; } },
@@ -169,16 +179,18 @@ export class Game {
       } },
       { at: s.A.lever.position, text: () => (this.relay.A === 1 ? 'Throw the switch' : null), act: () => { this.leverT = 0.0001; sound.play('lever', s.A.slot); live('A', s.A); } },
 
-      { at: s.B.cap, text: () => (this.relay.B > 0 ? null : this.items.can === 'held' ? 'Pour the fuel' : 'Check the tank'), hold: this.items.can === 'held' ? 3.4 : 0.5, start: () => { if (this.items.can === 'held') sound.playHeld('pour', s.B.cap); }, stop: () => sound.hush(), act: () => {
+      { at: s.B.cap, text: () => (this.relay.B > 0 ? null : !this.story.gate('B') ? 'Look at the tank' : this.items.can === 'held' ? 'Pour the fuel' : 'Check the tank'), hold: this.items.can === 'held' ? 3.4 : 0.5, start: () => { if (this.items.can === 'held' && this.story.gate('B')) sound.playHeld('pour', s.B.cap); }, stop: () => sound.hush(), act: () => {
+        if (!this.story.gate('B')) { say(this.story.why('B'), 4); return; }
         if (this.items.can !== 'held') { say('Bone dry. The old camp down the west trail kept a can of fuel.', 6); return; }
         this.use('can'); this.relay.B = 1; say('Full enough. Pull the starter until it catches.', 4);
       } },
-      { at: s.B.starterAt, text: () => (this.relay.B === 1 && this.pullT > 0.75 ? 'Pull the starter' : null), act: () => {
-        this.pullT = 0; this.pulls++;
+      { at: s.B.starterAt, text: () => (this.relay.B === 1 && this.pullT > 0.75 && !this.story.danger ? 'Pull the starter' : null), act: () => {
+        this.pullT = 0; this.pulls++; this.story.crew.hear(s.B.cap, 34);
         if (this.pulls >= 4) { sound.play('engineStart', s.B.cap); live('B', s.B); } else sound.play('pull', s.B.cap);
       } },
 
-      { at: s.C.socket, text: () => (this.relay.C > 0 ? null : this.items.coil === 'held' ? 'Connect the cable' : 'Check the cable'), hold: 1, act: () => {
+      { at: s.C.socket, text: () => (this.relay.C > 0 ? null : this.items.coil === 'held' && this.story.gate('C') ? 'Connect the cable' : 'Check the cable'), hold: 1, act: () => {
+        if (!this.story.gate('C')) { say(this.story.why('C'), 4); return; }
         if (this.items.coil !== 'held') { say('Cut clean through. A spool is stored at the north cache.', 6); return; }
         this.use('coil'); this.relay.C = 1; s.C.cable.visible = true; sound.play('plug', s.C.socket); say('Now turn the crank and hold the needle in the green.', 5);
       } },
@@ -191,6 +203,7 @@ export class Game {
 
   private advice(): string {
     const { A, B, C } = this.relay;
+    if (this.done === 3) return 'All three relays are holding. Record the last of Mira’s call with your receiver.';
     if (A < 2) return A ? 'Fuse is in. Throw the switch on relay A.' : this.items.fuse === 'held' ? 'You have the fuse. Relay A is east, follow the signs.' : 'Start with relay A. The spare fuse is in the tool shed, down the south trail.';
     if (B < 2) return this.items.can === 'held' ? 'Take that fuel to relay B, west over the bridge.' : B ? 'Relay B has fuel. Pull the starter.' : 'Relay B needs fuel. Try the old camp, west over the bridge and south.';
     return this.items.coil === 'held' ? 'Take the cable up to relay C on the ridge.' : C ? 'Relay C is wired. Crank it up to fifty hertz and hold it there.' : 'Relay C needs its cable. The spool is at the north cache, on the way up.';
@@ -250,6 +263,7 @@ export class Game {
 
   reset(): void {
     const { cabin: c, sites: s, player, physics, atmosphere, ui, sound } = this.w;
+    this.story?.reset();
     this.preview=false; this.gust=0; this.firstGust=false; this.sheltered=false;
     this.tapes.clear(); this.lastSave='';
     this.warmth = 1; this.time = 0; this.relay.A = this.relay.B = this.relay.C = 0;
@@ -283,14 +297,14 @@ export class Game {
 
   checkpoint(force=false): void {
     if(this.mode!=='play'||this.preview) return;
-    const id = [JSON.stringify(this.ranger.patrol?.memory),this.done,...Object.values(this.relay),...Object.values(this.items),this.lidWanted,this.pulls,this.drunk.size,this.tapes.size,Math.floor(this.time/30),this.hands.lantern].join('/');
+    const id = [JSON.stringify(this.ranger.patrol?.memory),this.done,...Object.values(this.relay),...Object.values(this.items),this.lidWanted,this.pulls,this.drunk.size,this.tapes.size,Math.floor(this.time/30),this.hands.lantern,this.story.stage,this.story.wave,this.story.seen.size].join('/');
     if(!force && id===this.lastSave) return;
     this.lastSave=id;
     const pos = (p:Item) => {
       const o=this.w.sites[p];
       return [...o.position.toArray(),o.rotation.x,o.rotation.y,o.rotation.z];
     };
-    saveRun({dev:this.ranger.patrol?.memory,relay:this.relay,carried:parts.filter(k=>this.items[k]==='held'),time:this.time,tapes:[...this.tapes],
+    saveRun({story:this.story.save(),dev:this.ranger.patrol?.memory,relay:this.relay,carried:parts.filter(k=>this.items[k]==='held'),time:this.time,tapes:[...this.tapes],
       lantern:this.hands.lantern,storm:this.w.atmosphere.storm,crate:!!this.lidWanted,pulls:this.pulls,
       drinks:this.flasks().map((o,i)=>this.drunk.has(o)?i:-1).filter(i=>i>=0),
       pickups:{fuse:pos('fuse'),can:pos('can'),coil:pos('coil')}});
@@ -314,7 +328,10 @@ export class Game {
     c.tapes.forEach(k=>this.tapes.add(k));
     sites.A.fuse.visible=!!this.relay.A; sites.C.cable.visible=!!this.relay.C;
     this.leverT=Number(this.relay.A===2); this.hz=this.relay.C===2?50:0;
-    this.w.ui.caption(null,'Back at the station. Your repairs, supplies and recordings are saved.',4);
+    this.lastChapter=this.done;
+    this.story.resume(c.story);
+    SCREEN.fade.value=1;
+    this.w.ui.caption(null,'Back to your last checkpoint.',3);
   }
 
   begin(): void {
@@ -325,15 +342,20 @@ export class Game {
     this.w.ui.caption('Valley control', 'Open the map with M. At each working relay, use R to recover part of Mira’s call.', 6.5);
   }
 
-  private win(): void {
+  /** The headlights come on, and the picture stays black. */
+  finishChapter(): void {
     if (this.mode !== 'play') return;
     if(!this.preview)saveRun(null);
+    SCREEN.fade.value = 1;
     this.mode = 'won'; this.end = 0;
     this.field.reset(); this.w.ui.prompt(null); this.w.input.release(); this.w.input.active = false;
   }
 
+  private how: 'cold' | 'shot' = 'cold';
+  /** Shot, or caught by the smoke. */
+  fall(): void { if (this.mode === 'play') { this.lose(); this.how = 'shot'; } }
   private lose(): void {
-    this.mode = 'lost'; this.end = 0; this.field.reset();
+    this.mode = 'lost'; this.how = 'cold'; this.end = 0; this.field.reset();
     this.w.ui.prompt(null); this.w.input.release(); this.w.input.active = false;
   }
 
@@ -354,27 +376,22 @@ export class Game {
       this.held=0;this.target=null;ui.prompt(null);
       return;
     }
-    const dawn=this.mode==='won' && this.end>=4.5;
-    if(dawn) {
-      // Cut under the fade to the following morning, looking across the roof.
-      const u=settings.bob && !this.w.calm?smooth(4.5,16,this.end):.4;
-      this.gust=0;this.weather(.16);U.wet.value=.82;
-      camera.position.set(9+u*3,this.w.cabin.floor+4.6+u*4,13+u*3);
-      camera.lookAt(-5,this.w.cabin.floor+3+u*2,1);
-    } else if (this.mode === 'title') this.titleView(dt);
+    const story=this.story;
+    if (this.mode === 'title') this.titleView(dt);
     else if (this.mode !== 'intro') {
       const cold = smooth(0.42, 0.02, this.warmth), playing = this.mode === 'play';
       const burden = this.items.can === 'held' ? 0.82 : this.items.coil === 'held' ? 0.92 : 1;
       if(this.ranger.talking){
-        if(input.took('KeyE'))this.ranger.stop();
+        if(input.took('KeyE'))this.ranger.skip();
         input.pressed.clear();
       }
       if (input.took('KeyF') && playing) { this.hands.lantern = !this.hands.lantern; sound.play('lantern'); }
       if (input.took('KeyV') && playing) player.shoulder = !player.shoulder;
       player.bob = settings.bob;
       player.update(dt, input, settings.sensitivity, lerp(1, 0.62, cold), burden, this.ranger.talking || !playing || (this.held > 0 && !!this.target?.hold));
-      if (playing) { this.time += dt; if(!this.ranger.talking)this.interact(dt); if(!this.ranger.talking && this.mode==='play') {this.survive(dt, cold);this.checkpoint();} }
+      if (playing) { this.time += dt; if(!this.ranger.talking)this.interact(dt); if(!this.ranger.talking && this.mode==='play') {this.survive(dt, cold);if(this.mode==='play')story.update(dt);this.checkpoint();} }
       SCREEN.cold.value += (cold - SCREEN.cold.value) * Math.min(1, dt * 2);
+      story.weapon.update(dt,playing && !this.ranger.talking && this.held===0 && !story.urban);
     }
     if(this.mode==='play'){
       this.field.update(dt);
@@ -393,12 +410,11 @@ export class Game {
       }
     }
     SCREEN.water.value=shore(camera.position.x,camera.position.z)<0 && camera.position.y<LEVEL?1:0;
-    if(dawn)this.hands.lantern=false;
     // Ease the lens into a close detail on a repair, then give control back without a cut.
-    const focus=(!this.w.calm && this.mode==='play' && this.held>0)?1.095:1;
-    const zoom=THREE.MathUtils.damp(camera.zoom,focus,5,dt);
+    const focus=(!this.w.calm && this.mode==='play' && this.held>0)?1.095:this.mode==='play'?story.weapon.zoom:1;
+    const zoom=THREE.MathUtils.damp(camera.zoom,focus,story.weapon.armed?14:5,dt);
     if(Math.abs(zoom-camera.zoom)>.00001){camera.zoom=zoom;camera.updateProjectionMatrix();}
-    if(this.mode==='intro' && !player.third){
+    if(this.mode==='intro' && !story.cut && !player.third){
       this.hands.lantern=false;
       atmosphere.storm=0;
     }
@@ -406,12 +422,14 @@ export class Game {
     document.body.classList.toggle('dev-near',this.target?.at===this.ranger.at);
     this.ranger.update(dt,this.mode==='play');
     document.body.classList.toggle('dev-talk',this.ranger.talking);
-    this.hands.update(dt, player, !this.ranger.talking && this.mode !== 'title' && (this.mode!=='intro'||player.third) && !dawn);
+    document.body.classList.toggle('run-over',this.mode==='won'||this.mode==='lost');
+    this.hands.update(dt, player, !this.ranger.talking && this.mode !== 'title' && (this.mode!=='intro'||player.third) && !story.cut);
+    story.frame(dt);
     this.world(dt);
     if (this.mode === 'won' || this.mode === 'lost') this.finish(dt);
     else SCREEN.fade.value = Math.max(0, SCREEN.fade.value - dt * 0.7);
 
-    const l = this.listening, inside = this.inside();
+    const l = this.listening, inside = this.inside() || (story.urban && story.city.inRoom(player.eye));
     l.eye = this.mode === 'title' || this.mode === 'intro' ? camera.position : player.eye; l.yaw = camera.rotation.y; l.pitch = camera.rotation.x;
     l.wind = U.wind.value; l.rain = U.rain.value; l.indoors += ((inside ? (this.doorOpen ? 0.62 : 1) : 0) - l.indoors) * Math.min(1, dt * 3.5);
     l.cold = SCREEN.cold.value * (this.mode === 'lost' ? Math.max(0, 1 - this.end / 4) : 1); l.exertion = this.mode === 'play' ? player.exertion : 0;
@@ -419,13 +437,13 @@ export class Game {
     l.relays[0].level = this.relay.A === 2 ? 1 : 0; l.relays[1].level = this.relay.B === 2 ? 1 : 0; l.relays[2].level = this.relay.C === 2 ? 1 : 0;
     this.nearestWater(l.stream);
     l.underwater=!!SCREEN.water.value;
-    l.score=this.mode==='intro'?1:this.mode==='won'?3:this.mode==='play'?(player.swimming?4:atmosphere.storm>.55||player.exertion>.65?2:5):0;
+    l.score=this.mode==='intro'?1:this.mode==='won'?3:this.mode==='play'?(player.swimming?4:story.danger?2:story.stage==='shaft'||story.stage==='room'?1:atmosphere.storm>.55||player.exertion>.65?2:5):0;
     sound.update(dt, l);
     this.cranking = 0;
     // Breath shows more the colder and more tired the player is, and hardly at all by the stove
     BREATH.age.value = (BREATH.age.value + dt / lerp(3.7, 1.55, Math.max(l.exertion, Math.min(1, player.speed / 5)))) % 1;
     BREATH.amount.value += ((this.mode !== 'play'||player.swimming ? 0 : inside ? 0.08 : 0.44 + 0.52 * l.cold + 0.33 * l.exertion) - BREATH.amount.value) * Math.min(1, dt * 2);
-    ui.warmth(this.mode === 'title' ? 1 : this.warmth);
+    ui.warmth(this.mode === 'title' || this.mode === 'won' ? 1 : this.warmth);
     // Eyes adjust to the darker room
     this.adapt += ((inside ? lerp(1.9, 1.35, atmosphere.storm) : 1) - this.adapt) * Math.min(1, dt * 1.6);
     atmosphere.update(dt, camera.position, this.adapt);
@@ -507,7 +525,8 @@ export class Game {
   private survive(dt: number, cold: number): void {
     const { player, sites: s, ui, atmosphere } = this.w, storm = atmosphere.storm;
     let rate: number;
-    if (this.inside()) rate = 0.004 + this.stove * 0.022 - (this.doorOpen ? 0.004 : 0);
+    if (this.story.urban) rate = .02;
+    else if (this.inside()) rate = 0.004 + this.stove * 0.022 - (this.doorOpen ? 0.004 : 0) - this.story.draught;
     else {
       rate = -(0.0007 + 0.0031 * storm + 0.0013 * U.rain.value) * (player.speed > 3 ? 0.85 : 1);
       if (player.surface() === 'water') rate -= 0.006;
@@ -516,9 +535,11 @@ export class Game {
     }
     // A live cabinet has a small heater. Resting there costs time as the front rolls in.
     const heated=relays.some(k=>this.relay[k]===2 && player.feet.distanceTo(s[k].base)<3.8);
-    this.sheltered=this.inside()||heated||(this.camp>.1 && player.eye.distanceTo(s.fire.at)<3.5);
+    this.sheltered=this.story.urban||this.inside()||heated||(this.camp>.1 && player.eye.distanceTo(s.fire.at)<3.5);
     if(heated) rate=Math.max(rate,.012);
     if(!this.sheltered) rate-=.0045*this.gust;
+    // Nobody notices the cold while being shot at
+    if(rate<0 && (this.story.danger||this.story.stage==='siege')) rate*=.25;
     this.warmth = clamp(this.warmth + rate * dt, 0, 1);
     if (!this.warned && this.warmth < 0.4) { this.warned = true; ui.caption(null, 'Your hands are going numb. Find a fire, hot flask or working relay.', 5); }
     if (this.warmth > 0.7) this.warned = false;
@@ -529,7 +550,7 @@ export class Game {
   private world(dt: number): void {
     const { atmosphere: atm, cabin: c, sites: s, physics, player, sound, camera } = this.w;
     if (this.mode === 'play') {
-      const goal = Math.min(1,Math.max(STORM[this.done],this.time/760)+Math.min(.07,this.time/3800));
+      const goal = this.story.storm() ?? Math.min(1,Math.max(STORM[this.done],this.time/2400)+Math.min(.07,this.time/3800));
       const phase=(this.time+19)%102;
       this.gust=smooth(.4,.63,atm.storm)*smooth(62,71,phase)*(1-smooth(87,99,phase));
       if(!this.firstGust && this.gust>.15){
@@ -621,6 +642,9 @@ export class Game {
       if (!this.inside()) { this.auxLight.position.copy(this.hands.lightCenter); this.auxLight.color.copy(LAMPLIGHT); this.auxLight.intensity = this.hands.glow; }
     }
     this.valley.update(camera,dt,this.relay,this.camp,this.stove,atm.storm,this.w.calm);
+    const lit = this.story.power > 0; this.valley.porchGlow.material.opacity = lit ? .64 : 0; c.porchBulb.emissiveIntensity = lit ? 6 : 0;
+    if (!lit) { this.valley.porch.intensity = 0; if (!this.story.urban) this.valley.window.material.opacity *= .3; if (this.inside()) this.auxLight.intensity *= smooth(.15,.6,U.skyDim.value); }
+    this.story.light(this.fireLight, this.auxLight);
     const blink = this.done === 3 ? 1 : 0.55 + 0.45 * Math.sign(Math.sin(t * 2.6));
     for (const [k, r] of [['A', s.A], ['B', s.B], ['C', s.C]] as const) r.lamp.emissiveIntensity = this.relay[k] === 2 ? 9 : 5 * blink + 0.4;
   }
@@ -643,15 +667,13 @@ export class Game {
   private finish(dt: number): void {
     const before = this.end;
     this.end += dt;
-    SCREEN.fade.value=this.mode==='won'?smooth(.5,4.4,this.end)*(1-smooth(4.7,7.6,this.end)):smooth(.3,4,this.end)*.93;
-    if (before < 0.6 && this.end >= 0.6 && this.mode === 'won') { this.w.ui.reset(); this.w.ui.caption('Valley control', this.tapes.size===3?'Arjun, the village is clear. Rescue just reached the pump room. Mira’s alive. She’s asking for you.':'The village is clear, Arjun. We still don’t have a fix on Mira.', 6); }
-    if (this.mode==='won' && this.tapes.size===3 && before<7.8 && this.end>=7.8) this.w.sound.play('whistle');
-    const show = this.mode === 'won' ? 10 : 5; // after the last radio line
+    SCREEN.fade.value=this.mode==='won'?1:smooth(.3,this.how==='shot'?2:4,this.end)*.93;
+    const show = this.mode === 'won' ? 2.5 : this.how === 'shot' ? 2.6 : 5;
     if (before < show && this.end >= show) {
       const m = Math.floor(this.time / 60), sec = Math.floor(this.time % 60).toString().padStart(2, '0');
       this.w.ui.end(this.mode as 'won' | 'lost', this.mode === 'won'
-        ? [this.tapes.size===3?'At first light, two whistles rose from the rescue truck. This time, Arjun whistled back.':'Mira is still missing. Recover all three recordings with R before transmitting to guide the rescue team.', `Time on the mountain: ${m} min ${sec} s`]
-        : [`${this.done} of 3 relays running when the light went out.`, 'Use Continue from the title to return to your last checkpoint.'], this.mode==='won' && this.tapes.size===3?'Two whistles':'');
+        ? ['End of Chapter One.', 'Mira is alive. Rana knows where Arjun is, and Arjun has a cassette and a photograph.', `Your time: ${m} min ${sec} s`]
+        : [this.how === 'shot' ? 'You can start again from the last checkpoint.' : 'Keep near fires, hot flasks and working relays. You can start again from the last checkpoint.'], this.mode==='lost' && this.how==='cold'?'The cold got there first':'');
       this.w.ui.show(this.mode as 'won' | 'lost');
     }
   }

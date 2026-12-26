@@ -4,6 +4,7 @@ import { relays, parts, type RelayKey } from '../game/checkpoint';
 import { Survey, type Mark } from './survey';
 import { SHED, CAMP, CACHE } from '../world/layout';
 import { clamp } from '../world/noise';
+import voices from '../game/voices.json';
 import './field.css';
 
 const supply = ['Tool shed','West camp','North cache'];
@@ -11,9 +12,7 @@ const names = ['fuse','fuel can','cable spool'];
 const tasks = ['Seat the fuse','Fill the tank','Connect the cable'];
 const carrier = { A:87.6, B:102.4, C:94.8 };
 const tapes = {
-  A:'“Two whistles, little brother. Remember? I followed the cable down to the quarry. The entrance caved in behind me.”',
-  B:'“They ran the blast wire through our conduit. I cut the ridge line before they could fire it. Warn the village, Arjun.”',
-  C:'“I’m in the pump room below the north shaft. The blast log has the escape route. Send it to Valley Control.”',
+  A:voices['m-a'].text, B:voices['m-b'].text, C:voices['m-c'].text,
 };
 const label = (e:HTMLElement,text:string) => { if(e.textContent!==text)e.textContent=text; };
 const radians=Math.PI/180;
@@ -129,11 +128,12 @@ export class Field {
     const p=relay[k]?next[i]:[sites.A.slot,sites.B.cap,sites.C.socket][i];
     return {x:p.x,z:p.z,name:'Relay '+k,task:relay[k]?['Throw the switch','Pull starter · '+this.g.pullCount+'/4','Stabilise at 50 Hz'][i]:tasks[i],key:k};
   }
+  private goal():Mark{ return this.g.story?.goal()??this.target(this.focus); }
   private drawMap(){
     const {player,atmosphere}=this.w,{relay,warmth,done}=this.g;
     this.autoFocus();
-    const goal=this.target(this.focus);
-    this.survey.draw(this.get('survey') as HTMLCanvasElement,player.feet,player.yaw,goal,relay);
+    const goal=this.goal();
+    this.survey.draw(this.get('survey') as HTMLCanvasElement,player.feet,player.yaw,goal,relay,this.g.story.seen.has('cross'));
     const weather=atmosphere.storm;
     label(this.get('weather'),(weather>.78?'Thunderstorm':weather>.48?'Rain':weather>.22?'Overcast':'Clear')+'  /  Warmth '+Math.round(warmth*100)+'%');
     relays.forEach((k,i)=>{
@@ -145,7 +145,7 @@ export class Field {
       label(row.querySelector('i')!,relay[k]===2?'✓':goal.key===k?'◆':'');
     });
     const distance=Math.round(Math.hypot(goal.x-player.feet.x,goal.z-player.feet.z));
-    label(this.get('mapTask'),(done===3?'Return to the radio':goal.name)+'  ·  '+distance+' m');
+    label(this.get('mapTask'),(done===3?goal.task:goal.name)+'  ·  '+distance+' m');
   }
   // Frozen menus consume only field keys. Swallow held interaction keys on the way back out.
   read(dt:number){
@@ -154,7 +154,11 @@ export class Field {
     this.autoFocus();
     let changed=false;
     if(input.took('KeyH'))this.minimal=!this.minimal;
-    const key=input.took('KeyM')?'map':input.took('KeyR')?'radio':null;
+    // The survey ends at the valley, and with a rifle in hand R reloads it first
+    const st=this.g.story;
+    if(st.urban){input.pressed.delete('KeyM');input.pressed.delete('KeyR');}
+    const reload=!this.panel&&st.weapon.up&&(st.danger||(st.weapon.rounds<10&&st.weapon.spare>0));
+    const key=input.took('KeyM')?'map':!reload&&input.took('KeyR')?'radio':null;
     if(key){
       if(this.panel===key){
         this.close();input.pressed.clear();input.down.delete('KeyE');input.dx=input.dy=0;
@@ -187,7 +191,7 @@ export class Field {
     const strength=online?1/(1+error*error*.36):0;
     this.lock=clamp(this.lock+(input.has('KeyE')&&good?dt*.68:-dt),0,1);
     if(this.lock===1&&!this.g.tapes.has(k)){
-      this.g.tapes.add(k);this.g.checkpoint();this.w.sound.play('static');
+      this.g.tapes.add(k);this.w.sound.play('static');this.g.story.recorded(k);this.g.checkpoint();
     }
     const saved=this.g.tapes.has(k);
     label(this.get('bandName'),'Relay '+k);label(this.get('readout'),channel(this.dial));
@@ -218,12 +222,13 @@ export class Field {
   }
 
   // A local brass glint on the actual component. It disappears behind walls or at the crosshair.
-  private locate(k:RelayKey|null,distance:number){
+  private locate(k:RelayKey|null,distance:number,at?:Mark['at']){
     const {camera,physics,sites,cabin,player}=this.w;
     this.pin.hidden=true;
     if(distance>10)return;
     const point=this.targetPoint;
-    if(!k)point.copy(cabin.radio);
+    if(at)point.copy(at as Vector3);
+    else if(!k)point.copy(cabin.radio);
     else{
       const i=relays.indexOf(k),item=parts[i];
       if(!this.g.relay[k]&&this.g.items[item]==='world'){
@@ -248,24 +253,28 @@ export class Field {
     this.pulse-=dt;this.extra.hidden=this.pulse<=0||done===tapes.size;
     label(this.extra,this.note);
     this.guide.hidden=this.minimal;
-    const distC=player.eye.distanceTo(sites.C.crank.position),hz=this.g.frequency;
+    const crank=sites.C.crank.position,distC=player.eye.distanceTo(crank),hz=this.g.frequency;
     const gauge=this.get('machine');
     gauge.hidden=!(relay.C===1&&distC<3.4);
     if(!gauge.hidden){
       this.get('gauge i').style.left=clamp(hz/66,0,1)*100+'%';
       this.get('gauge b').style.width=this.g.tuneProgress*100+'%';
-      label(this.get('machine p'),Math.round(hz)+' Hz   ·   '+(hz>53.5?'Release E':hz<46.5?'Hold E':'Tap E to balance'));
+      // The cable is plugged in on another side of the cabinet, where E cannot turn the crank.
+      const {x,y,z}=player.eye;
+      label(this.get('machine p'),Math.round(hz)+' Hz   ·   '+(!this.g.atCrank?(this.w.physics.clear(x,y,z,crank.x,crank.y,crank.z)?'Step up to the crank':'Crank is on the other side'):hz>53.5?'Release E':hz<46.5?'Hold E':'Tap E to balance'));
     }
     if(this.minimal)return;
     this.autoFocus();
-    const m=this.target(this.focus),dx=m.x-player.feet.x,dz=m.z-player.feet.z;
+    const m=this.goal(),dx=m.x-player.feet.x,dz=m.z-player.feet.z;
     const distance=Math.round(Math.hypot(dx,dz));
-    this.locate(m.key,distance);
+    this.locate(m.key,distance,m.at);
     label(this.thermal,this.g.shelter && this.g.warmth<.97?'Sheltered   /   Warming up':this.g.weatherFront>.12?'Squall   /   Find shelter':this.g.time<22?'E  Use    ·    F  Lantern    ·    V  View':'');
     const bearing=Math.atan2(dx,-dz)+player.yaw;
     const delta=Math.atan2(Math.sin(bearing),Math.cos(bearing))/radians;
     label(this.get('fieldKeys i'),tapes.size+'/3');
-    label(this.get('channel'),done+' / 3 ONLINE   ·   '+(m.key?'RELAY '+m.key:'FINAL CALL'));
+    label(this.get('channel'),done+' / 3 ONLINE   ·   '+(m.key?'RELAY '+m.key:m.tag??'Station').toUpperCase());
+    if(this.g.story.stage!=='search')label(this.get('channel'),(m.tag??'Station').toUpperCase());
+    this.get('fieldKeys').hidden=this.g.story.urban;
     label(this.task,m.task);
     label(this.compass,(delta<-55?'‹   ':'')+m.name+'  ·  '+distance+' m'+(delta>55?'   ›':''));
     this.needle.hidden=distance===0;

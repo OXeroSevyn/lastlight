@@ -3,6 +3,8 @@ import * as T from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { fitStride } from './stride';
 import type { Player } from './player';
+import { Arm, between, HOLDS, loadMotion, Playback, turn, type ClipName } from './rifle';
+import type { Held } from './weapon';
 
 const X = new T.Vector3(1,0,0), Y = new T.Vector3(0,1,0), Z = new T.Vector3(0,0,1);
 const q = new T.Quaternion(), parent = new T.Quaternion(), inverse = new T.Quaternion();
@@ -11,7 +13,7 @@ const grip = new T.Vector3(), origin = new T.Vector3();
 export type Item = 'can' | 'coil' | 'fuse';
 
 export class Technician {
-  private root = new T.Group();
+  readonly root = new T.Group();
   private joints = new Map<string, { bone:T.Bone; rest:T.Quaternion }>();
   private skin!: T.SkinnedMesh;
   private full!: T.BufferAttribute;
@@ -48,6 +50,10 @@ export class Technician {
     );
     this.root.add(body);
     body.updateMatrixWorld(true);
+    // Measured in the bind pose, before anything moves
+    this.arms = { r: Arm.of(body,'mixamo',false), l: Arm.of(body,'mixamo',true) };
+    this.chest = body.getObjectByName('Spine2')!;
+    this.motion = new Playback(await loadMotion('keeper'),body);
     body.traverse(node => {
       if (node instanceof T.Bone) {
         this.joints.set(node.name,{bone:node,rest:node.getWorldQuaternion(new T.Quaternion())});
@@ -85,6 +91,7 @@ export class Technician {
     this.right = new T.Uint32BufferAttribute(right,1);
     this.both = new T.Uint32BufferAttribute(left.concat(right),1);
     this.armRest.copy(this.joints.get('RightArm')!.bone.position);
+    this.leftRest.copy(this.joints.get('LeftArm')!.bone.position);
     this.joints.get('LeftHand')!.bone.add(this.socket);
     this.joints.get('RightHand')!.bone.add(this.rightSocket);
     // Local Y runs down the fingers, Z into the palm, X across the handle.
@@ -159,23 +166,129 @@ export class Technician {
     }
   }
   private from=new T.Quaternion();
+  private arms!:{r:Arm;l:Arm};
+  private chest!:T.Object3D;
+  private motion!:Playback;
+  private leftRest=new T.Vector3();
+  private marching=false;
+  private settle=0;
+  private readonly before=new Map<T.Bone,T.Quaternion>();
+
+  /** The body behind the rifle in third person: the recorded rifle clips, at the speed of the player. */
+  private march(dt:number,p:Player,h:Held|null){
+    const on=!!h && p.armed && p.grounded && !p.swimming && !this.traversal?.kind;
+    if(on){
+      const go=p.speed>.35, f=p.forward, s=p.strafe, fast=p.speed>2.3;
+      const side=go && Math.abs(s)>Math.abs(f)*1.2;
+      const name:ClipName=p.crouched ? go?'lowWalk':h.aim>.4?'lowAim':'low'
+        : !go ? h.aim>.4?'aim':'idle'
+        : side ? fast?(s>0?'runRight':'runLeft'):(s>0?'right':'left')
+        : f<0 ? 'back' : p.speed>5.2?'sprint':fast?'run':'walk';
+      if(!this.marching)this.motion.play(name,.26,.02); else this.motion.play(name,.2);
+      this.marching=true;
+      this.motion.update(dt,this.motion.speed?T.MathUtils.clamp(p.speed/this.motion.speed,.5,1.5):1);
+      this.settle=1;
+      for(const {bone} of this.joints.values()){let k=this.before.get(bone);if(!k)this.before.set(bone,k=new T.Quaternion());k.copy(bone.quaternion);}
+    }else{
+      this.marching=false;
+      if(this.settle>0){
+        this.settle=Math.max(0,this.settle-dt/.28);
+        const w=this.settle*this.settle*(3-2*this.settle);
+        for(const [bone,k] of this.before)bone.quaternion.slerp(k,w);
+      }
+    }
+  }
+
+  /** Rifle in both hands, or slung across the back. Runs last, once the body stands where it should. */
+  private shoulder(p:Player,h:Held,third:boolean){
+    const g=h.gun, up=h.raise*h.raise*(3-2*h.raise), pos=new T.Vector3(), rot=new T.Quaternion(), m=new T.Matrix4();
+    const reload=h.load>0?Math.min(1,h.load*9,(1-h.load)*9):0;
+    const elbowR=new T.Vector3(), elbowL=new T.Vector3();
+    if(third){
+      this.root.updateMatrixWorld(true);
+      const yaw=this.root.rotation.y, side=new T.Vector3(-Math.cos(yaw),0,Math.sin(yaw)), ahead=new T.Vector3(Math.sin(yaw),0,Math.cos(yaw));
+      const d=h.target.clone().sub(p.eye).normalize(), pitch=Math.asin(T.MathUtils.clamp(d.y,-.95,.95));
+      if(h.aim>.01)turn(this.chest,q.setFromAxisAngle(side,pitch*.8*h.aim+h.kick*.06));
+      const spine=this.chest.getWorldPosition(new T.Vector3()), tilt=this.chest.getWorldQuaternion(new T.Quaternion()).multiply(inverse.copy(this.joints.get('Spine2')!.rest).invert());
+      // Across the back, muzzle over the left shoulder
+      const slung=new T.Quaternion().setFromRotationMatrix(m.lookAt(new T.Vector3(),new T.Vector3(.42,.9,-.06),new T.Vector3(0,.05,-1))).premultiply(tilt);
+      const hung=new T.Vector3(-.045,.02,-.185).applyQuaternion(tilt).add(spine);
+      if(up>.001){
+        const R=this.arms.r.palm(new T.Vector3()), L=this.arms.l.palm(new T.Vector3());
+        const carried=new T.Quaternion().setFromRotationMatrix(m.lookAt(new T.Vector3(),L.clone().sub(R).normalize(),Y));
+        const pc=g.grip.clone().applyQuaternion(carried).negate().add(R);
+        const aimed=new T.Quaternion().setFromRotationMatrix(m.lookAt(new T.Vector3(),d,Y));
+        const pa=g.butt.clone().applyQuaternion(aimed).negate().add(this.arms.r.upper.getWorldPosition(new T.Vector3())).addScaledVector(side,-.055).addScaledVector(d,.075-h.kick*.05);
+        pa.y+=.015;
+        const a=h.aim*h.aim*(3-2*h.aim);
+        rot.slerpQuaternions(carried,aimed,a); pos.lerpVectors(pc,pa,a);
+        if(reload){ rot.multiply(q.setFromAxisAngle(Z,.35*reload)); pos.y-=.03*reload; }
+        rot.slerpQuaternions(slung,rot.clone(),up); pos.lerpVectors(hung,pos.clone(),up);
+      }else{ rot.copy(slung); pos.copy(hung); }
+      elbowR.copy(side).multiplyScalar(.75).addScaledVector(ahead,-.1).add(new T.Vector3(0,-1,0)).normalize();
+      elbowL.copy(side).multiplyScalar(-.35).add(new T.Vector3(0,-1,0)).normalize();
+      g.root.position.copy(pos); g.root.quaternion.copy(rot); g.root.visible=true;
+      if(up<=.001)return;
+    }else{
+      g.root.visible=up>.001;
+      if(!g.root.visible)return;
+      const a=h.aim*h.aim*(3-2*h.aim), view=h.camera.quaternion, sway=p.sway*(1-a*.86);
+      const step=Math.sin(p.phase), beat=Math.sin(p.phase*2);
+      pos.set(T.MathUtils.lerp(.125,0,a)+step*.011*sway, T.MathUtils.lerp(-.165,-g.sight-.027,a)+beat*.008*sway, T.MathUtils.lerp(-.33,-.43,a));
+      // Looking just over the breech: the foresight stands on the target and the hand stays out of the picture
+      const e=new T.Euler(a*.0375,(1-a)*.035,0,'YXZ');
+      pos.z+=h.kick*(.05-.02*a); e.x+=h.kick*(.075-.045*a); pos.y+=h.kick*.006;
+      // Working the bolt rocks the rifle a little; loading tips it toward the right hand
+      e.z-=h.hand*(1-reload)*(.13-.07*a); pos.y-=h.hand*(1-reload)*(.012+.05*a);
+      e.z+=reload*.42; e.x+=reload*.2; e.y+=reload*.16; pos.x-=reload*.03; pos.y-=reload*.015; pos.z+=reload*.02;
+      e.y+=h.run*.95; e.x-=h.run*.32; e.z+=h.run*.2; pos.x-=h.run*.05; pos.y-=h.run*.05; pos.z+=h.run*.08;
+      pos.y-=(1-up)*.42; e.x-=(1-up)*.75;
+      rot.copy(view).multiply(q.setFromEuler(e)); pos.applyQuaternion(view).add(h.camera.position);
+      g.root.position.copy(pos); g.root.quaternion.copy(rot);
+      // Only the arms are drawn, so each shoulder can stand exactly where the hold needs it
+      this.root.quaternion.copy(view).multiply(q.setFromAxisAngle(Y,Math.PI)); this.root.position.copy(h.camera.position).addScaledVector(Y,-1.4);
+      this.root.updateMatrixWorld(true);
+      for(const [arm,x,y,z] of [[this.arms.r,.21-.03*a,-.30-.04*a,.05-.12*a],[this.arms.l,-.11,-.33,-.16-.17*a]] as const){
+        const at=origin.set(x,y-(1-up)*.3,z).applyQuaternion(view).add(h.camera.position);
+        arm.upper.position.copy(arm.upper.parent!.worldToLocal(at)); arm.upper.updateWorldMatrix(false,true);
+      }
+      elbowR.set(.62,-1,.1).applyQuaternion(view).normalize(); elbowL.set(-.3,-1,.15).applyQuaternion(view).normalize();
+    }
+    g.root.updateMatrixWorld(true);
+    const hand=g.root.localToWorld(third?g.grip.clone():g.grip.clone().add(new T.Vector3(0,-.009,.014).multiplyScalar(h.aim)));
+    if(h.hand>.001){
+      const knob=g.bolt.localToWorld(new T.Vector3(.05,-.004,.016));
+      if(h.load>0){ // fetch a clip from the belt and press it down into the breech
+        const u=h.load, breech=g.root.localToWorld(new T.Vector3(.02,.085-.03*T.MathUtils.smoothstep(u,.46,.58),-.085)), belt=g.root.localToWorld(new T.Vector3(.12,-.3,.2));
+        const down=T.MathUtils.smoothstep(u,.17,.28)*(1-T.MathUtils.smoothstep(u,.29,.42)), top=T.MathUtils.smoothstep(u,.29,.42)*(1-T.MathUtils.smoothstep(u,.62,.76));
+        knob.lerp(belt,down).lerp(breech,top);
+      }
+      hand.lerp(knob,h.hand);
+    }
+    this.arms.r.solve(hand,g.root.quaternion,between(HOLDS.grip,HOLDS.bolt,h.hand),elbowR,third?up:1);
+    this.arms.l.solve(g.root.localToWorld(g.rest.clone()),g.root.quaternion,HOLDS.rest,elbowL,third?up:1);
+  }
   private animate(dt:number,p:Player) {
     this.stride.apply(dt,p);
     for(const [bone,rotation] of this.saved) rotation.copy(bone.quaternion);
   }
 
-  update(dt:number,p:Player, third:boolean, active:boolean, raise:number, rig:T.Group, lamp:T.Group, item:Item|null, target:T.Vector3) {
+  update(dt:number,p:Player, third:boolean, active:boolean, raise:number, rig:T.Group, lamp:T.Group, item:Item|null, target:T.Vector3, held:Held|null=null) {
     this.actionTime=Math.max(0,this.actionTime-dt);
     this.wet.value=p.wet; this.mud.value=p.mud;
     const arm = this.joints.get('RightArm')!.bone;
     arm.position.copy(this.armRest);
+    this.joints.get('LeftArm')!.bone.position.copy(this.leftRest);
+    const rifle = !!held && held.raise>.001;
     this.root.position.set(0,0,0);
     this.root.quaternion.identity();
     if(active) this.animate(dt,p);
-    const reaching=!third && this.actionTime>0 && !p.swimming && !this.traversal?.handsBusy;
-    this.root.visible = active && (third || raise>.01 || !!item || reaching);
+    if(active && third) this.march(dt,p,held); else {this.marching=false;this.settle=0;}
+    if(held) held.gun.root.visible=false;
+    const reaching=!third && !rifle && this.actionTime>0 && !p.swimming && !this.traversal?.handsBusy;
+    this.root.visible = active && (third || raise>.01 || !!item || reaching || rifle);
     if(!this.root.visible) return;
-    const index = third ? this.full : !item && !reaching ? this.left : raise>.01 ? this.both : this.right;
+    const index = third ? this.full : rifle ? this.both : !item && !reaching ? this.left : raise>.01 ? this.both : this.right;
     if(this.skin.geometry.index !== index) this.skin.geometry.setIndex(index);
     this.skin.castShadow = third;
     const step = Math.sin(p.phase)*Math.min(1,p.speed/3);
@@ -258,5 +371,6 @@ export class Technician {
         arm.position.add(origin.sub(grip));
       }
     }
+    if(held && (third || rifle)) this.shoulder(p,held,third);
   }
 }

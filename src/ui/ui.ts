@@ -10,14 +10,14 @@ import type { Look } from '../gfx/cel';
 export type Quality = 'low' | 'medium' | 'high';
 export interface Settings { sensitivity: number; volume: number; quality: Quality; look: Look; fov: number; bob: boolean }
 export type Screen = 'intro' | 'loading' | 'title' | 'play' | 'pause' | 'won' | 'lost' | 'unsupported';
-export interface Actions { continueRun(): void; skip(): void; start(): void; resume(): void; restart(): void; title(): void; change(s: Settings): void; look(chosen: Look): void }
+export interface Actions { continueRun(): void; skip(): void; retry(): void; start(): void; resume(): void; restart(): void; title(): void; change(s: Settings): void; look(chosen: Look): void }
 
 const KEY = 'last-light-station';
 const QUALITIES: readonly Quality[] = ['low', 'medium', 'high'];
 const LOOKS: readonly Look[] = ['realistic', 'cel'];
 const NAMES: Record<Quality | Look, string> = { low: 'Low', medium: 'Medium', high: 'High', realistic: 'Realistic', cel: 'Cel shaded' };
 const RANGE = { sensitivity: [0.2, 3, 1], volume: [0, 1, 0.8], fov: [55, 95, 68] } as const;
-const ENDINGS = { won: 'Message sent', lost: 'The cold got there first' } as const;
+const ENDINGS = { won: 'Two whistles', lost: 'The light went out' } as const;
 const FADE = 350; // ms, matches the caption transition in ui.css
 
 const clamp = (v: number, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
@@ -73,11 +73,14 @@ export class UI {
   private readonly lookReload = button('Reload now', '', () => location.reload());
   private chapterTitle=el('div','chapter');
   chapter(index:number){
-    const title=['Two Whistles','A Voice in the Static','Across the Ridge','The Last Transmission'][index];
-    const line=el('span','','CHAPTER  '+['I','II','III','IV'][index]);
-    this.chapterTitle.replaceChildren(line,el('strong','',title));
+    const title=['Two Whistles','A Voice in the Static','Across the Ridge'][index];
+    if(title)this.card(['CHAPTER ONE','ONE RELAY UP','TWO RELAYS UP'][index],title,index===0?1250:300);
+  }
+  /** A short title over the picture: a small line and a large one. */
+  card(small:string,title:string,delay=300){
+    this.chapterTitle.replaceChildren(el('span','',small.toUpperCase()),el('strong','',title));
     this.chapterTitle.getAnimations().forEach(a=>a.cancel());
-    this.chapterTitle.animate([{opacity:0},{opacity:1,offset:.2},{opacity:1,offset:.76},{opacity:0}],{delay:index===0?1250:300,duration:4700});
+    this.chapterTitle.animate([{opacity:0},{opacity:1,offset:.2},{opacity:1,offset:.76},{opacity:0}],{delay,duration:4700});
   }
   private readonly storyLine = el('p','story-line');
   private readonly storyLabel = el('p','story-label');
@@ -94,6 +97,7 @@ export class UI {
   private readonly confirmYes = button('Restart', 'danger', () => (this.asking === 'title' ? this.on.title() : this.on.restart()));
   private readonly leave: HTMLButtonElement;
   private asking: 'restart' | 'title' | null = null;
+  private readonly again = button('Play again', 'primary', () => (this.screen === 'lost' ? this.on.retry() : this.on.restart()));
   private readonly endHead = el('h1');
   private readonly endText = el('div', 'end-text');
 
@@ -183,7 +187,7 @@ export class UI {
         el('div', 'buttons', resume, this.restart, this.confirm, this.leave), this.pauseSide));
 
     // End
-    const again = button('Play again', 'primary', () => on.restart());
+    const again = this.again;
     const end = el('section', 'centre',
       el('div', 'plate end', this.endHead, this.endText, el('div', 'buttons row', again, button('Title', '', () => on.title()))));
 
@@ -208,7 +212,7 @@ export class UI {
     this.carryEl.hidden = true;
     const play = el('div', 'hud', this.chapterTitle, this.dotEl, this.promptEl, this.carryEl, el('div', 'low', this.captionEl, this.heat));
 
-    const skip = button('Skip intro', 'skip-intro', on.skip);
+    const skip = button('Skip', 'skip-intro', on.skip);
     const intro = el('section','intro',this.curtain,this.storyLabel,this.storyLine,skip);
     this.storyLine.setAttribute('aria-live','polite');
     this.screens = { intro, loading, title, play, pause, end, unsupported };
@@ -241,7 +245,7 @@ export class UI {
     this.continueButton.classList.toggle('primary',!this.continueButton.hidden);
     this.main.title!.classList.toggle('primary',this.continueButton.hidden);
     const active = screen === 'won' || screen === 'lost' ? 'end' : screen;
-    if (screen === 'won' || screen === 'lost') this.endHead.textContent = this.ending || ENDINGS[screen];
+    if (screen === 'won' || screen === 'lost') { this.endHead.textContent = this.ending || ENDINGS[screen]; this.again.textContent = screen === 'lost' ? 'Try again' : 'Play again'; }
     if (screen === 'pause') this.pauseSide.append(this.form);
     this.noteLook();
     this.titleSettings(false);
@@ -445,7 +449,7 @@ export class UI {
     list.ariaLabel = 'Controls';
     for (const [key, what] of [['WASD', 'Move'], ['Mouse', 'Look / orbit at rest'], ['Shift', 'Run · double-tap & hold to sprint'], ['Space', 'Jump · hold near rail or ledge to traverse'],
       ['Z / X / B','Pivot left / right / reverse'], ['Shift + Z / X / B','Sidestep left / right / backstep'],
-      ['C', 'Crouch · hold to dive in deep water'], ['Space', 'Surface while swimming'], ['Hold G','Deliberate moves · G + C for low walk'], ['E', 'Use'], ['Q', 'Grab / drop'], ['F', 'Lantern'], ['V', 'Switch view'], ['M', 'Trail map'], ['1–3', 'Track relay'], ['R', 'Receiver'], ['H','Hide guide'], ['Esc', 'Pause']]) list.append(el('li', '', el('kbd', '', key), what));
+      ['C', 'Crouch · hold to dive in deep water'], ['Space', 'Surface while swimming'], ['Hold G','Deliberate moves · G + C for low walk'], ['E', 'Use'], ['Q', 'Grab / drop'], ['F', 'Lantern'], ['V', 'Switch view'], ['M', 'Trail map'], ['1–3', 'Track relay'], ['R', 'Receiver'], ['H','Hide guide'], ['4', 'Rifle up / away'], ['Left mouse', 'Fire'], ['Right mouse', 'Aim'], ['R', 'Reload with the rifle up'], ['Esc', 'Pause']]) list.append(el('li', '', el('kbd', '', key), what));
     return list;
   }
 

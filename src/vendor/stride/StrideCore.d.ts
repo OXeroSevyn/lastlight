@@ -10,7 +10,7 @@ export function planAction(actor:Actor, request:Request): {ok:false}|{
 };
 export function attachStride(options: {
   scene: Object3D; model: Object3D; modelUnit: number; articulation: boolean;
-  handling: number; style: { weight: number; relax: number };
+  handling: number; style: Record<string, number>; groundAt?: (x: number, z: number) => number;
 }): Promise<{
   skin: { model: Object3D };
   actor: Actor;

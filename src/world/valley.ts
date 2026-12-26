@@ -21,7 +21,8 @@ function softTexture(cloud:boolean) {
 // The same wind drives the canopy, the smoke and the gold leaves crossing the trail.
 export class Valley {
   private readonly random=rng(7512);
-  private readonly porch=new T.PointLight(0xffad59,5,5.2,2);
+  readonly porch=new T.PointLight(0xffad59,5,5.2,2);
+  readonly porchGlow:T.Sprite;
   private readonly dummy=new T.Object3D();
   private readonly smoke:T.InstancedMesh;
   private readonly fans:T.InstancedMesh;
@@ -35,7 +36,7 @@ export class Valley {
   private age=20;
   private readonly mistMat:T.MeshBasicMaterial;
   private readonly smokeMat:T.MeshBasicMaterial;
-  private readonly window:T.Sprite;
+  readonly window:T.Sprite;
   private readonly sparks:T.InstancedMesh;
   private readonly mat=new T.Color();
 
@@ -59,7 +60,7 @@ export class Valley {
       s.position.copy(p);s.scale.set(w,w,1);scene.add(s);return s;
     };
     this.porch.position.set(2.43,floor+1.94,3.21);scene.add(this.porch);
-    sprite(new T.Vector3(2.46,floor+2.02,3.24),1.64,0xffab4b).material.opacity=.64;
+    this.porchGlow=sprite(new T.Vector3(2.46,floor+2.02,3.24),1.64,0xffab4b);this.porchGlow.material.opacity=.64;
     this.window=sprite(new T.Vector3(-1.27,floor+1.51,2.71),2.2,0xff922e);
     for(const r of [sites.A,sites.B,sites.C])this.halos.push(sprite(r.top,3,0xff3412));
     // Fan-shaped, folded blades, including the central notch and petiole.

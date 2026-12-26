@@ -3,12 +3,15 @@ import {height,waterHeight,trailDistance,streamDistance} from '../world/layout';
 import {relays,type RelayKey} from './checkpoint';
 import type {World} from './game';
 
+/** Dev's walk, in metres a second. */
+const PACE=1.45;
+
 type Goal=RelayKey|'porch'|'wander';
 export type Journal={talks:number,checks:Partial<Record<RelayKey,number>>,last?:RelayKey};
 type Node={p:Vector3,g:number,f:number,prev?:Node};
 
 // Static clearance is shared across trips. The bridge is narrower than the grid.
-class Trails {
+export class Trails {
  private cache=new Map<number,Vector3|null>();
  constructor(private w:World){}
  cell(x:number,z:number){
@@ -73,24 +76,33 @@ export class Patrol {
  private nextBreak=14;
  private shelter=0;
  private roam=false;
- private phase=0;
- private stride=0;
  private gesture=0;
- private joints=new Map<string,{joint:Object3D,rest:Quaternion}>();
+ /** What the legs should do: the way he wants to face, and how fast he goes. */
+ readonly wish={yaw:-1.5,pace:0};
+ /** How fast the legs are really carrying him. */
+ carried=0;
+ private closed=false;
+ private toward?:Vector3;
+ private start=new Vector3();
+ private arm:Object3D[]=[];
+ private fingers:{joint:Object3D,rest:Quaternion,curl:number,thumb:boolean}[]=[];
  private home:Vector3;
  constructor(private w:World,private root:Group,private states:Record<RelayKey,number>){
   this.trails=new Trails(w);this.home=root.position.clone();
-  for(const side of ['L','R'])for(const bone of ['Thigh','Calf','Foot','UpperArm','Forearm']){
-   const name=side+'_'+bone,joint=root.getObjectByName('Bip01_'+name);
-   if(joint)this.joints.set(name,{joint,rest:joint.quaternion.clone()});
-  }
+  for(const bone of ['UpperArm','Forearm','Hand'])this.arm.push(root.getObjectByName('Bip01_R_'+bone)!);
+  for(const digit of [0,1,2,3,4])['','1','2'].forEach((part,i)=>{
+   const joint=root.getObjectByName('Bip01_R_Finger'+digit+part)!;
+   this.fingers.push({joint,rest:joint.quaternion.clone(),curl:(digit?[1.15,1.25,.6]:[.1,.35,.3])[i],thumb:!digit&&!i});
+  });
  }
  reset(data?:Journal){
   this.memory=data?.talks&&data.checks?data:{talks:0,checks:{}};
-  this.report=undefined;this.goal=this.plan=undefined;this.path=[];this.wait=this.greeting=this.shelter=this.stride=this.gesture=0;
+  this.report=undefined;this.goal=this.plan=undefined;this.path=[];this.wait=this.greeting=this.shelter=this.wish.pace=this.gesture=0;
   this.near=true;this.roam=false;this.root.position.copy(this.home);this.root.rotation.y=-1.5;
-  this.w.physics.moveRanger(this.home);this.pose();
+  this.w.physics.moveRanger(this.home);this.wish.yaw=-1.5;
  }
+ /** Forgets where he was going, wherever he stands now. */
+ release(){this.goal=this.plan=this.toward=undefined;this.path=[];this.wait=this.greeting=this.wish.pace=this.gesture=0;}
  private choose(){
   const p=this.root.position;
   const {checks,last}=this.memory;
@@ -131,9 +143,28 @@ export class Patrol {
   }else this.wait=4;
   this.goal=undefined;
  }
+ /** The stretch he is on: what is left of it, and a point a little ahead on the line to steer by. */
+ private leg(){
+  const p=this.root.position,next=this.path[0];
+  if(next!==this.toward){this.toward=next;this.start.copy(p)}
+  const dx=next.x-this.start.x,dz=next.z-this.start.z,length=Math.hypot(dx,dz)||.001;
+  const along=((p.x-this.start.x)*dx+(p.z-this.start.z)*dz)/length;
+  const t=Math.min(1,Math.max(along,0)/length),a=Math.min(length+.3,along+.8)/length;
+  return {left:length-along,y:this.start.y+(next.y-this.start.y)*t,
+   yaw:Math.atan2(this.start.x+dx*a-p.x,this.start.z+dz*a-p.z)};
+ }
+ /** Moves him by the step his legs have just taken. The path only steers. */
+ follow(x:number,z:number){
+  if(!this.path.length)return;
+  const p=this.root.position,e=this.w.player.eye;
+  const now=Math.hypot(p.x-e.x,p.z-e.z),then=Math.hypot(p.x+x-e.x,p.z+z-e.z);
+  if(then<.75&&then<now&&Math.abs(e.y-p.y)<2.5)return;
+  p.x+=x;p.z+=z;p.y=this.leg().y;
+  this.w.physics.moveRanger(p);
+ }
  tick(dt:number,d:number,talking:boolean){
   const p=this.root.position,player=this.w.player.eye;
-  let speed=0,yaw=this.root.rotation.y,signal=false;
+  let pace=0,yaw=this.root.rotation.y,signal=false;
   if(d>4)this.near=false;
   if(d<2.7&&!this.near){this.greeting=3;this.near=true}
   if(talking||!this.memory.talks||this.greeting>0){
@@ -160,8 +191,8 @@ export class Patrol {
     }
    }else if(this.path.length){
     const next=this.path[0],dist=p.distanceTo(next);
-    const look=dist<.45&&this.path.length>1?this.path[1]:next;
-    yaw=Math.atan2(look.x-p.x,look.z-p.z);
+    const {left,yaw:ahead}=this.leg(),last=this.path.length===1;
+    yaw=ahead;
     const dx=next.x-p.x,dz=next.z-p.z;
     const along=Math.min(1,((player.x-p.x)*dx+(player.z-p.z)*dz)/(dx*dx+dz*dz||1));
     const blocked=d<1.2&&along>0&&Math.hypot(player.x-p.x-along*dx,player.z-p.z-along*dz)<.68;
@@ -174,11 +205,9 @@ export class Patrol {
       else this.wait=.6;
      }
     }else if(!blocked){
-     speed=1.55*Math.max(0,Math.cos(yaw-this.root.rotation.y));
-     const step=Math.min(dist,speed*dt);
-     p.lerp(next,dist?step/dist:1);this.phase+=step*4.55;
-     this.w.physics.moveRanger(p);
-     if(dist<=step+.001){
+     // Begin to stop a step early, and let that step finish
+     pace=last&&left<.4?0:PACE;
+     if(last?left<.4&&this.carried<.06:left<.25){
       this.path.shift();
       if(!this.path.length)this.wait=this.goal==='porch'?.25:4.5;
       else if((this.nextBreak-=1)<=0){this.nextBreak=20+Math.random()*24;this.wait=1+Math.random()*2}
@@ -186,21 +215,37 @@ export class Patrol {
     }
    }else this.choose();
   }
-  const delta=yaw-this.root.rotation.y;
-  this.root.rotation.y+=Math.atan2(Math.sin(delta),Math.cos(delta))*(1-Math.exp(-dt*7));
-  this.stride+=(speed/1.55-this.stride)*(1-Math.exp(-dt*10));
+  this.wish.yaw=yaw;this.wish.pace=pace;
   this.gesture+=(Number(signal)-this.gesture)*(1-Math.exp(-dt*5));
   return this.wait>0&&!signal&&!talking;
  }
+ /** Brings the radio up under his chin and closes the hand round it, on top of however he is standing. */
  pose(){
-  const axis=new Vector3(Math.cos(this.root.rotation.y),0,-Math.sin(this.root.rotation.y));
-  for(const [name,{joint,rest}] of this.joints){
-   const left=name[0]==='L',phase=this.phase+(left?0:Math.PI);
-   const swing=Math.sin(phase)*this.stride,bend=Math.max(0,Math.cos(phase))**2*this.stride;
-   const angle=({Thigh:-.41*swing-.23*bend,Calf:.62*bend,Foot:-.26*bend+.18*swing,
-    UpperArm:.28*swing-(left?0:.65*this.gesture),Forearm:-.14*this.stride-(left?0:1.3*this.gesture)}[name.slice(2)]??0);
-   const local=axis.clone().applyQuaternion(joint.parent!.getWorldQuaternion(new Quaternion()).invert());
-   joint.quaternion.setFromAxisAngle(local,angle).multiply(rest);
+  const g=this.gesture;
+  if(g<.004){
+   if(this.closed)for(const {joint,rest} of this.fingers)joint.quaternion.copy(rest);
+   this.closed=false;return;
+  }
+  this.closed=true;
+  const [upper,fore,hand]=this.arm,y=this.root.rotation.y;
+  const side=new Vector3(Math.cos(y),0,-Math.sin(y)),ahead=new Vector3(Math.sin(y),0,Math.cos(y)),up=new Vector3(0,1,0);
+  bend(upper,side,-.6*g);bend(upper,ahead,.15*g);
+  bend(fore,side,-1.55*g);bend(fore,up,1.05*g);
+  // In the hand X runs down the fingers, Y out of the palm, Z towards the thumb
+  const q=hand.getWorldQuaternion(new Quaternion());
+  bend(hand,new Vector3(0,1,0).applyQuaternion(q),.55*g);
+  hand.getWorldQuaternion(q);
+  const x=new Vector3(1,0,0).applyQuaternion(q),z=new Vector3(0,0,1).applyQuaternion(q);
+  for(const {joint,rest,curl,thumb} of this.fingers){
+   joint.quaternion.copy(rest);
+   joint.updateWorldMatrix(false,true);
+   bend(joint,thumb?x:z,curl*g);
   }
  }
+}
+/** Turns a joint about an axis given in the world. */
+function bend(joint:Object3D,axis:Vector3,angle:number){
+ const local=axis.clone().applyQuaternion(joint.parent!.getWorldQuaternion(new Quaternion()).invert());
+ joint.quaternion.premultiply(new Quaternion().setFromAxisAngle(local,angle));
+ joint.updateWorldMatrix(false,true);
 }

@@ -43,14 +43,40 @@ export class Physics {
     this.control = c;
   }
 
+  private readonly solids: Rapier.Collider[] = [];
+  /** Window panes: they stop a person, but not a look or a bullet. */
+  private readonly panes = new Map<number, number>();
   addBoxes(list: BoxBody[]): void {
-    for (const b of list) this.world.createCollider(this.r.ColliderDesc.cuboid(b.hx, b.hy, b.hz).setTranslation(b.x, b.y, b.z).setRotation(b.q));
+    for (const b of list) this.solids[this.solids.length] = this.world.createCollider(this.r.ColliderDesc.cuboid(b.hx, b.hy, b.hz).setTranslation(b.x, b.y, b.z).setRotation(b.q));
+  }
+
+  /** Marks one box, by its number in the builder's list, as glass. */
+  pane(index: number, id: number): void { const c = this.solids[index]; if (c) this.panes.set(c.handle, id); }
+  paneSolid(index: number, on: boolean): void { this.solids[index]?.setEnabled(on); }
+  private readonly through = (c: Rapier.Collider) => !this.panes.has(c.handle) && c.handle !== this.ranger?.handle;
+
+  /** The first thing a bullet meets, with the panes it went through on the way. */
+  shot(from: Rapier.Vector, dir: Rapier.Vector, max: number): { t: number; normal: Rapier.Vector | null; panes: number[] } {
+    const ray = new this.r.Ray(from, dir), hit = this.world.castRayAndGetNormal(ray, max, true, undefined, undefined, this.capsule, undefined, this.through);
+    const t = hit ? hit.timeOfImpact : max, panes: number[] = [];
+    this.world.intersectionsWithRay(ray, t, true, (k) => { const id = this.panes.get(k.collider.handle); if (id !== undefined) panes.push(id); return true; });
+    return { t, normal: hit ? hit.normal : null, panes };
+  }
+  /** True when nothing but glass stands between two points. */
+  sight(a: Rapier.Vector, b: Rapier.Vector): boolean {
+    const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z, l = Math.hypot(dx, dy, dz);
+    return l < .3 || !this.world.castRay(new this.r.Ray(a, { x: dx / l, y: dy / l, z: dz / l }), l - .12, true, undefined, undefined, this.capsule, undefined, this.through);
   }
 
   private ranger?:Rapier.Collider;
   rangerClear(x:number,y:number,z:number){
     return !this.world.intersectionWithShape({x,y:y+1.05,z},{x:0,y:0,z:0,w:1},new this.r.Capsule(.45,.48),
       undefined,undefined,this.ranger,this.body);
+  }
+  /** The ground under one of Dev's boots, or null where there is none within a step. */
+  tread(x:number,y:number,z:number):number|null {
+    const hit=this.world.castRay(new this.r.Ray({x,y:y+.5,z},{x:0,y:-1,z:0}),1,true,undefined,undefined,this.ranger,this.body);
+    return hit?y+.5-hit.timeOfImpact:null;
   }
   moveRanger(p:Rapier.Vector){this.ranger?.setTranslation({x:p.x,y:p.y+.83,z:p.z})}
   addRanger(p:Rapier.Vector){

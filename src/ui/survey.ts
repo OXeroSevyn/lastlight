@@ -1,9 +1,9 @@
-import { TRAILS, STREAM, BRIDGE, height, SHED, CAMP, CACHE, RELAY_A, RELAY_B, RELAY_C, PLAY, PIER, LAKE, shore } from '../world/layout';
+import { SHAFT, TRAILS, STREAM, BRIDGE, height, SHED, CAMP, CACHE, RELAY_A, RELAY_B, RELAY_C, PLAY, PIER, LAKE, shore } from '../world/layout';
 import { rng } from '../world/noise';
 import { relays, type RelayKey } from '../game/checkpoint';
 
 type Point = { x:number; z:number };
-export interface Mark extends Point { name:string; task:string; key:RelayKey|null }
+export interface Mark extends Point { name:string; task:string; key:RelayKey|null; /** The exact thing to look at. */ at?:{x:number;y:number;z:number}; tag?:string }
 const ink='#122329', gold='#ffc573', chalk='#f8edd6', mint='#95e5b4';
 const size=960, scale=420/PLAY;
 const px=(x:number)=>480+x*scale;
@@ -52,7 +52,7 @@ function survey(){
 
 export class Survey {
   private base?:HTMLCanvasElement;
-  draw(canvas:HTMLCanvasElement,player:Point,yaw:number,goal:Mark,relay:Record<RelayKey,number>){
+  draw(canvas:HTMLCanvasElement,player:Point,yaw:number,goal:Mark,relay:Record<RelayKey,number>,bearings=false){
     if(!this.base)this.base=survey();
     canvas.width=canvas.height=size;
     const g=canvas.getContext('2d')!;g.drawImage(this.base,0,0);
@@ -66,6 +66,15 @@ export class Survey {
       g.strokeText(name,x,y);g.fillStyle=color;g.fillText(name,x,y);
     }
     g.setLineDash([5,9]);g.strokeStyle=gold;g.lineWidth=3;g.beginPath();g.moveTo(px(player.x),px(player.z));g.lineTo(px(goal.x),px(goal.z));g.stroke();g.setLineDash([]);
+    if(bearings){
+      const c={x:px(SHAFT.x),y:px(SHAFT.z)};
+      for(const p of [RELAY_A,RELAY_B,RELAY_C]){
+        const x=px(p.x),y=px(p.z),dx=c.x-x,dy=c.y-y,l=Math.hypot(dx,dy);
+        g.strokeStyle=ink;g.lineWidth=7;g.beginPath();g.moveTo(x,y);g.lineTo(c.x+dx/l*46,c.y+dy/l*46);g.stroke();
+        g.strokeStyle='#ff8a63';g.lineWidth=3;g.stroke();
+      }
+      label({x:SHAFT.x+36,z:SHAFT.z},'Old north shaft',-14,'#ffb08f');
+    }
     for(const [spot,name,dy] of [[SHED,'Tool shed',44],[CACHE,'North cache',-24],[CAMP,'Camp',38],[{x:0,z:0},'Station',-30]] as const){
       const x=px(spot.x),y=px(spot.z);
       g.fillStyle=chalk;g.beginPath();g.moveTo(x-12,y);g.lineTo(x,y-12);g.lineTo(x+12,y);g.lineTo(x+10,y+10);g.lineTo(x-10,y+10);g.fill();

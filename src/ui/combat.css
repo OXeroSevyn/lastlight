@@ -1,0 +1,28 @@
+.combat{position:absolute;inset:0;pointer-events:none;color:var(--enamel)}
+.combat .wound{position:absolute;inset:0;opacity:0;background:radial-gradient(ellipse at center,transparent 42%,rgb(96 6 4/.42) 74%,rgb(58 2 2/.88) 100%)}
+.combat .cross{position:absolute;top:50%;left:50%;--gap:7px}
+.combat .cross i{position:absolute;background:#fff6e3;box-shadow:0 0 0 1px rgb(20 22 24/.6);width:2px;height:7px;margin:-3.5px -1px}
+.combat .cross i:nth-child(1){transform:translateY(calc(-1*var(--gap) - 3px))}
+.combat .cross i:nth-child(2){transform:translateY(calc(var(--gap) + 3px))}
+.combat .cross i:nth-child(3){transform:translateX(calc(-1*var(--gap) - 3px)) rotate(90deg)}
+.combat .cross i:nth-child(4){transform:translateX(calc(var(--gap) + 3px)) rotate(90deg)}
+.combat .mark{position:absolute;top:50%;left:50%}
+.combat .mark i{position:absolute;width:26px;height:2px;margin:-1px -13px;transform:rotate(45deg);background:linear-gradient(90deg,#fff6e3 32%,transparent 32% 68%,#fff6e3 68%)}
+.combat .mark i+i{transform:rotate(-45deg)}
+.combat .mark.dead i{height:3px;width:32px;margin:-1.5px -16px;background:linear-gradient(90deg,#ff7a4d 32%,transparent 32% 68%,#ff7a4d 68%)}
+.combat .from{position:absolute;top:50%;left:50%;width:0;height:0}
+.combat .from i{position:absolute;left:-46px;top:-172px;width:92px;height:22px;border-top:5px solid #e4452c;border-radius:50%;filter:drop-shadow(0 0 4px #300)}
+.combat .ammo{position:absolute;right:26px;bottom:24px;display:grid;grid-template-columns:auto auto;align-items:baseline;gap:0 .4em;padding:.3em .8em .35em;border-radius:4px;background:var(--shade);font-family:'B612 Mono',Consolas,monospace}
+.combat .ammo b{font-size:1.9em;line-height:1}
+.combat .ammo.few b{color:#ff9a6e}
+.combat .ammo small{grid-column:1/-1;font-size:.8em;text-align:right}
+.combat .ammo small:empty{display:none}
+.combat .seen{position:absolute;left:50%;top:calc(50% - 92px);transform:translateX(-50%);display:grid;gap:.35em;justify-items:center;font-size:.85em;text-shadow:0 1px 4px #000}
+.combat .seen b{width:9em;height:4px;background:rgb(233 226 207/.3)}
+.combat .seen b i{display:block;height:100%;background:#fff6e3;transform-origin:50% 50%}
+.combat .seen.warn b i{background:#ff8c4a}
+.armed .ui .carry{bottom:calc(4vh + 5.2em)}
+.combat [hidden]{display:none}
+.armed .ui .dot:not(.near){visibility:hidden}
+.reading .combat{visibility:hidden}
+.black{position:fixed;inset:0;z-index:20;background:#060707;opacity:0;pointer-events:none}

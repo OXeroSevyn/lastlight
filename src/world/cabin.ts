@@ -20,11 +20,14 @@ export interface Cabin {
   lamp: THREE.Vector3;
   /** Seen from far off, to steer home by. */
   lampParts: THREE.Object3D[];
+  porchBulb: THREE.MeshStandardNodeMaterial;
   note: THREE.Vector3;
   map: THREE.Vector3;
   thermos: THREE.Object3D;
   lamps: THREE.MeshStandardNodeMaterial[];
   start: { x: number; y: number; z: number; yaw: number };
+  /** The windows, in the order front, back, west. */
+  windows: { pane: THREE.Mesh; body: number; at: THREE.Vector3; out: THREE.Vector3; w: number; h: number }[];
 }
 
 interface Opening { a: number; b: number; y0: number; y1: number; door?: boolean }
@@ -48,6 +51,7 @@ export function buildCabin(b: Builder): Cabin {
     }
   }
 
+  const windows: Cabin['windows'] = [];
   // Walls: a solid core, lapped boards outside, smooth boards inside
   const wall = (cx: number, cz: number, ry: number, len: number, openings: Opening[]) => {
     const c = Math.cos(ry), s = Math.sin(ry);
@@ -68,6 +72,7 @@ export function buildCabin(b: Builder): Cabin {
       put(siding, p, q, y, 0.2, 0.028, T0 / 2 + 0.012 + r() * 0.005, { rx: 0.05 });
       put(inner, p, q, y, 0.178, 0.02, -T0 / 2 + 0.004 + r() * 0.002, { bevel: 0.004 });
     }
+    let glassBody = -1;
     // Core blocks around each opening also serve as the obstacle
     const cuts = [-len / 2, ...openings.flatMap((o) => [o.a, o.b]), len / 2].sort((p, q) => p - q);
     for (let i = 0; i < cuts.length - 1; i++) {
@@ -76,7 +81,7 @@ export function buildCabin(b: Builder): Cabin {
       else {
         if (o.y0 > 0) put(dark, p, q, o.y0 / 2, o.y0, T0 - 0.04, 0, { solid: true });
         put(dark, p, q, (o.y1 + WALL) / 2, WALL - o.y1, T0 - 0.04, 0, { solid: true });
-        if (!o.door) { const [x, z] = at((p + q) / 2, 0); b.solid(q - p, o.y1 - o.y0, 0.05, x, (o.y0 + o.y1) / 2, z, { ry }); }
+        if (!o.door) { const [x, z] = at((p + q) / 2, 0); b.solid(q - p, o.y1 - o.y0, 0.05, x, (o.y0 + o.y1) / 2, z, { ry }); glassBody = b.bodies.length - 1; }
       }
     }
     for (const o of openings) {
@@ -96,6 +101,7 @@ export function buildCabin(b: Builder): Cabin {
       const [x, z] = at(m, 0.01), pane = new THREE.Mesh(new THREE.PlaneGeometry(w - 0.06, h - 0.06), glass);
       pane.position.set(x, F + ym, z); pane.rotation.y = ry; pane.renderOrder = 2;
       group.add(pane);
+      windows.push({ pane, body: glassBody, at: new THREE.Vector3(x, F + ym, z), out: new THREE.Vector3(s, 0, c), w, h });
     }
   };
   const door: Opening = { a: 0.72, b: 1.68, y0: 0, y1: 2.08, door: true };
@@ -282,7 +288,7 @@ export function buildCabin(b: Builder): Cabin {
   return {
     group, floor: F, door: hinge, doorPoint: new THREE.Vector3(1.3, F + 1.05, HZ + 0.08),
     doorBody: { x: 1.2, y: F + 1.03, z: HZ + T0 / 2, hx: 0.48, hy: 1.03, hz: 0.03 },
-    radio: new THREE.Vector3(-2.55, F + 0.9, -0.12), stove: new THREE.Vector3(out(0.33)[0], F + 0.35, out(0.33)[1]), lamp, lampParts: [shade, wick], note, map, thermos, lamps,
+    radio: new THREE.Vector3(-2.55, F + 0.9, -0.12), stove: new THREE.Vector3(out(0.33)[0], F + 0.35, out(0.33)[1]), lamp, lampParts: [shade, wick], porchBulb: bulb, note, map, thermos, lamps, windows,
     start: { x: 0.35, y: F, z: 0.55, yaw: 1.35 },
   };
 }

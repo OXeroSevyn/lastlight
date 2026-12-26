@@ -13,7 +13,12 @@ export const RELAY_C: Spot = { x: 80, z: -80, r: 6 };
 export const SHED: Spot = { x: 22, z: 66, r: 4.5 };
 export const CAMP: Spot = { x: -84, z: 42, r: 6 };
 export const CACHE: Spot = { x: 18, z: -88, r: 4.5 };
-export const SPOTS = [CABIN, RELAY_A, RELAY_B, RELAY_C, SHED, CAMP, CACHE];
+/** The old north shaft. The portal faces south, into the hill behind it. */
+export const SHAFT: Spot = { x: 10, z: -150, r: 7 };
+const MOUTH = SHAFT.z - 6;
+export const SPOTS = [CABIN, RELAY_A, RELAY_B, RELAY_C, SHED, CAMP, CACHE, SHAFT];
+/** Places outside the valley (the road and the city) stand on level ground this far east. */
+export const AWAY = 900, STREET = 60;
 export const BRIDGE = { x: -45, z: -9 };
 
 type P2 = [number, number];
@@ -143,6 +148,12 @@ for (let zi = 0; zi < SIZE; zi++) for (let xi = 0; xi < SIZE; xi++) {
     h=lerp(shelf,h,smooth(6,27,bank));
     if(bank<0) { streamY[k]=LEVEL; streamD[k]=Math.min(streamD[k],.2); }
   }
+  { // The hill over the shaft, and the cut that its timbers stand in
+    const floor = pads[pads.length - 1].y, dx = x - SHAFT.x, dz = MOUTH - z;
+    const hill = 7.2 * Math.exp(-((dx / 11) ** 2 + ((dz - 10) / 9) ** 2)) * smooth(-0.5, 3.4, dz);
+    h += hill;
+    if (Math.abs(dx) < 2.4 && dz > -2 && dz < 15.5) h = floor - 0.05;
+  }
   heights[k] = h;
 }
 
@@ -156,6 +167,10 @@ function sample(field: Float32Array, x: number, z: number, outside: number): num
 }
 
 export function height(x: number, z: number): number {
+  if (x > AWAY) {
+    // The stair up to Mira's room is a ramp underfoot
+    const s = x - 1006.75; return STREET + (s > -.1 && s < 4.6 && z < -19.3 && z > -20.85 && x < 1100 ? Math.min(3.26, .24 + Math.max(0, s) * .711) : 0);
+  }
   if (Math.abs(x) >= GRID || Math.abs(z) >= GRID) return base(x, z) + fbm(x / 13, z / 13, 3, 7) * 0.95;
   return sample(heights, x, z, 0);
 }
@@ -179,12 +194,14 @@ export function rockiness(x: number, z: number): number {
 export function clearing(x: number, z: number): number {
   let d = 99;
   for (const s of SPOTS) d = Math.min(d, Math.hypot(x - s.x, z - s.z) - s.r);
-  return d;
+  // Nothing grows along the floor of the north shaft
+  return Math.min(d, Math.max(Math.abs(x - SHAFT.x) - 2.6, z - SHAFT.z, MOUTH - 14.5 - z));
 }
 
 /** How likely a tree is to stand here, 0..1. */
 export function forest(x: number, z: number): number {
   if (shore(x,z)<1.9 || Math.hypot(x-PIER.x,z-PIER.z)<7) return 0;
+  if (Math.abs(x - SHAFT.x) < 5 && z < SHAFT.z && z > SHAFT.z - 24) return 0;
   if (clearing(x, z) < 2.5 || trailDistance(x, z) < 2.3 || streamDistance(x, z) < 4) return 0;
   let f = smooth(-0.35, 0.35, fbm(x / 34, z / 34, 3, 61));
   f = lerp(0.18, 1, f);

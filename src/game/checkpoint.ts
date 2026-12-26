@@ -5,6 +5,7 @@ export type RelayKey = typeof relays[number];
 export type Part = typeof parts[number];
 export interface Checkpoint {
   dev?:import('./patrol').Journal;
+  story?:import('./story').StorySave;
   relay: Record<RelayKey,number>;
   carried: Part[];
   tapes: RelayKey[];
@@ -25,6 +26,8 @@ export function loadRun(): Checkpoint | null {
       !Array.isArray(c.tapes) || !c.tapes.every(k=>relays.includes(k)&&c.relay[k]===2) ||
       !Array.isArray(c.carried) || !c.carried.every(k=>parts.includes(k)) || !Array.isArray(c.drinks) ||
       !parts.every(p=>Array.isArray(c.pickups[p]) && c.pickups[p].length===6 && c.pickups[p].every(Number.isFinite))) return null;
+    const s=c.story;
+    if(s&&(typeof s.stage!=='string'||!Array.isArray(s.seen)||!Number.isFinite(s.wave)||!Array.isArray(s.gun)||s.gun.length!==3||!s.gun.every(Number.isFinite)))delete c.story;
     return c;
   } catch { return null; }
 }
