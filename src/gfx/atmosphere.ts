@@ -30,14 +30,14 @@ const haze = (dir: N): N => {
   return T.mix(U.fogColor, U.fogGlow, s.pow(7).mul(0.62).add(s.pow(60).mul(0.2)).clamp(0, 1)).add(U.fogColor.mul(U.flash).mul(3));
 };
 
-type Key = { s: number; elev: number; sun: number; sunColor: number; dim: number; grey: number; cloud: number; cloudDensity: number; fog: number; glow: number; density: number; low: number; exposure: number; env: number };
+type Key = { s: number; elev: number; sun: number; sunColor: number; dim: number; grey: number; fog: number; glow: number; density: number; low: number; exposure: number; env: number };
 /** The storm as a series of looks. Everything between two rows is blended. */
 const LOOKS: Key[] = [
-  { s: 0.0, elev: 12.5, sun: 6.2, sunColor: 0xffd4a6, dim: 1.0, grey: 0.0, cloud: 0.42, cloudDensity: 0.45, fog: 0x89a4bc, glow: 0xf0c49a, density: 0.00085, low: 0.0054, exposure: 1.02, env: 0.69 },
-  { s: 0.33, elev: 7.5, sun: 5.0, sunColor: 0xffb070, dim: 0.86, grey: 0.18, cloud: 0.6, cloudDensity: 0.62, fog: 0x849ab0, glow: 0xf0aa72, density: 0.00145, low: 0.009, exposure: 1.18, env: 0.7 },
-  { s: 0.6, elev: 4, sun: 1.1, sunColor: 0xff9a5c, dim: 0.42, grey: 0.62, cloud: 0.86, cloudDensity: 0.85, fog: 0x5c666f, glow: 0x7b6c60, density: 0.0034, low: 0.012, exposure: 1.8, env: 0.9 },
-  { s: 0.85, elev: 2.5, sun: 0.0, sunColor: 0x8090a0, dim: 0.13, grey: 0.9, cloud: 0.97, cloudDensity: 1, fog: 0x35404d, glow: 0x394046, density: 0.0075, low: 0.015, exposure: 2.05, env: 1 },
-  { s: 1.0, elev: 2, sun: 0.0, sunColor: 0x8090a0, dim: 0.06, grey: 1, cloud: 1, cloudDensity: 1, fog: 0x222b36, glow: 0x242a2f, density: 0.0105, low: 0.018, exposure: 2.5, env: 1.1 },
+  { s: 0, elev: 5, sun: 2.6, sunColor: 0xffae78, dim: .49, grey: .08, fog: 0x786b80, glow: 0xed966b, density: .0011, low: .005, exposure: 1.22, env: 1.25 },
+  { s: .22, elev: 3, sun: .62, sunColor: 0xff997a, dim: .26, grey: .19, fog: 0x484665, glow: 0xac6368, density: .00145, low: .007, exposure: 1.55, env: 1.5 },
+  { s: .42, elev: 25, sun: .47, sunColor: 0x96b6ff, dim: .16, grey: .34, fog: 0x233353, glow: 0x374364, density: .0024, low: .009, exposure: 1.87, env: 1.5 },
+  { s: .76, elev: 34, sun: .29, sunColor: 0x9bbcf5, dim: .11, grey: .73, fog: 0x1d2b41, glow: 0x283951, density: .0052, low: .013, exposure: 2.1, env: 1.3 },
+  { s: 1, elev: 39, sun: .12, sunColor: 0x91aed5, dim: .07, grey: .95, fog: 0x152135, glow: 0x202d43, density: .009, low: .017, exposure: 2.35, env: 1.18 },
 ];
 
 const ca = new THREE.Color(), cb = new THREE.Color();
@@ -57,7 +57,24 @@ export class Atmosphere {
   private flashes: { t: number; k: number }[] = [];
   exposure = 1;
 
-  constructor(private readonly renderer: THREE.WebGPURenderer, private readonly scene: THREE.Scene) {
+  private readonly phase = T.uniform(0);
+  static async create(renderer: THREE.WebGPURenderer, scene: THREE.Scene) {
+    const skies = await Promise.all(['9-1','11-0','12-0','12-1'].map(async id => {
+      const response = await fetch(import.meta.env.BASE_URL+'assets/textures/sky-'+id+'.webp');
+      const url = URL.createObjectURL(await response.blob());
+      try {
+        const tex = await new THREE.TextureLoader().loadAsync(url);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.minFilter = THREE.LinearFilter;
+        tex.generateMipmaps = false;
+        return tex;
+      } finally { URL.revokeObjectURL(url); }
+    }));
+    return new Atmosphere(renderer, scene, skies);
+  }
+
+  private constructor(private readonly renderer: THREE.WebGPURenderer, private readonly scene: THREE.Scene, private skies: THREE.Texture[]) {
     this.pmrem = new THREE.PMREMGenerator(renderer);
     this.sky = this.makeSky(true);
     this.envSky = this.makeSky(false);
@@ -86,7 +103,13 @@ export class Atmosphere {
       const start = T.exp(T.cameraPosition.y.sub(U.fogBase).mul(b).negate()).min(4);
       const along = T.select(dy.abs().lessThan(0.001), T.float(1), T.exp(dy.negate().min(20)).oneMinus().div(dy));
       const amount = U.fogDensity.add(U.fogHeight.mul(start).mul(along)).mul(dist).sub(U.fogDensity.mul(6));
-      return T.fog(haze(dir), T.exp(amount.max(0).negate()).oneMinus());
+      // Keep the luminous mist in the valley. Above it, leave some rock
+      // shading visible even when the distance term saturates.
+      const ridge = T.smoothstep(160, 470, dist).mul(T.smoothstep(.015, .29, dir.y)).toVar();
+      const highMist = T.mix(.32, .14, T.smoothstep(.08, .4, this.phase));
+      const tint = haze(dir).mul(T.mix(1, highMist, ridge));
+      const opacity = T.exp(amount.max(0).negate()).oneMinus().mul(ridge.mul(.26).oneMinus());
+      return T.fog(tint, opacity);
     })();
     this.apply(0, true);
   }
@@ -102,16 +125,16 @@ export class Atmosphere {
     const dir = T.normalize(T.positionWorld.sub(T.cameraPosition));
     if (disc && LOOK.cel) { s.material.colorNode = T.Fn(() => celSky(dir.toVar(), haze(dir)))(); return sky; }
     s.material.colorNode = T.Fn(() => {
-      const c = T.vec3(s.skyNode.rgb).min(26).toVar();
-      const l = c.dot(T.vec3(0.25, 0.6, 0.15));
-      // Storm cloud: grey, uneven and low
-      const drift = U.windPhase.mul(0.012), q = dir.xz.div(dir.y.max(0.03).add(0.12)).mul(0.7);
-      const lumps = T.mx_fractal_noise_float(T.vec3(q.add(drift), drift.mul(0.4)), 4).mul(0.5).add(0.5);
-      const cover = T.mix(T.vec3(0.36, 0.4, 0.45), T.vec3(0.92, 0.95, 1.0), lumps.mul(lumps)).mul(l.min(1.1).mul(0.3).add(T.mix(0.55, 0.95, U.skyGrey)));
-      const base = T.mix(c, cover, U.skyGrey).mul(U.skyDim);
-      const lit = base.add(cover.mul(U.flash).mul(lumps).mul(1.2));
-      const band = T.exp(dir.y.max(0).mul(T.mix(13, 2.6, U.skyGrey)).negate()).mul(T.mix(0.72, 1, U.skyGrey));
-      return T.mix(lit, haze(dir), T.select(dir.y.lessThan(0), T.float(1), band));
+      // Patch Clouds baked projection spans -6 degrees to the zenith.
+      const u = T.atan(dir.z,dir.x).div(2*Math.PI).add(.5);
+      const v = T.asin(dir.y.clamp(-1,1)).add(Math.PI/30).div(Math.PI*96/180).clamp(.001,.999);
+      const uv = T.vec2(u.add(U.time.mul(.00029).mul(v)),v);
+      const [sunset, twilight, moon, overcast] = this.skies.map(tex => T.texture(tex,uv).rgb);
+      const dusk = T.mix(sunset.mul(1.65), twilight.mul(1.45), T.smoothstep(0,.26,this.phase));
+      const night = T.mix(moon,overcast,T.smoothstep(.46,1,this.phase)).mul(T.vec3(1.7,2.15,3.1));
+      const skyLight = T.mix(dusk,night,T.smoothstep(.18,.43,this.phase));
+      const lit = skyLight.add(U.flash.mul(skyLight.mul(6).add(.25)));
+      return T.mix(haze(dir),lit,T.smoothstep(-.02,.16,dir.y));
     })();
     return sky;
   }
@@ -131,11 +154,7 @@ export class Atmosphere {
     const elev = THREE.MathUtils.degToRad(mix('elev'));
     const dir = U.sunDir.value as THREE.Vector3;
     dir.set(-0.82 * Math.cos(elev), Math.sin(elev), 0.572 * Math.cos(elev)).normalize();
-    for (const s of [this.sky, this.envSky] as unknown as Record<string, { value: number } & { value: THREE.Vector3 }>[]) {
-      (s.sunPosition.value as unknown as THREE.Vector3).copy(dir);
-      (s.cloudCoverage as { value: number }).value = mix('cloud');
-      (s.cloudDensity as { value: number }).value = mix('cloudDensity');
-    }
+    this.phase.value = storm;
     this.sun.position.copy(dir);
     this.sun.color.copy(color('sunColor'));
     this.sun.intensity = mix('sun');
@@ -171,5 +190,9 @@ export class Atmosphere {
     this.apply(this.storm);
     this.renderer.toneMappingExposure = this.exposure * eyeAdapt;
     this.scene.environmentIntensity *= 1 + f * 12;
+    if(f>.001){
+      this.sun.intensity+=f*3.8;
+      this.sun.color.lerp(cb.setHex(0xc8deff),Math.min(1,f*3));
+    }
   }
 }

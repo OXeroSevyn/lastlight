@@ -49,3 +49,50 @@ They were resized, simplified and compressed for this game.
 | [worn_corrugated_iron](https://polyhaven.com/a/worn_corrugated_iron) | texture | CC0 |
 
 Libraries: three.js (MIT), Rapier (Apache-2.0). Typefaces: B612 and B612 Mono (SIL Open Font License 1.1).
+
+Dev uses Microsoft Rocketbox Police_Male_04_facial, adapted with ranger equipment and materials. Copyright (c) 2020 Microsoft. MIT license in public/licenses/Rocketbox.md. Voice generated with Microsoft David Desktop.
+
+## [Patch Clouds](https://patch.gg/patch/clouds)
+
+Baked sky panoramas and adapted sky mapping. Stars from the Yale Bright Star Catalogue, 5th Revised Edition.
+
+MIT License
+
+Copyright (c) 2026 Patch
+Copyright (c) 2026 nagoya0
+Copyright (c) 2024 Shota Matsuda
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-------------------------------------------------------------------------------
+Third-party parts
+
+webgpu-skyscape (lib/sky/), by nagoya0, Copyright (c) 2026 nagoya0, MIT License,
+the license above. https://github.com/nagoya0/webgpu-skyscape
+
+three-clouds, three-atmosphere and three-geospatial (lib/sky/clouds/wgsl/,
+public/clouds/, public/stars/, vendor/@takram/), by Shota Matsuda and takram,
+Copyright (c) 2024 Shota Matsuda, MIT License, the license above.
+https://github.com/takram-design-engineering/three-geospatial
+
+three-csm (lib/sky/clouds/cascadedShadowMaps.ts), by vtHawk, Copyright (c) 2019
+vtHawk, MIT License, notice at the top of that file.
+
+three.js, fast-png, @petamoriken/float16 and tiny-invariant (installed by npm):
+MIT License. Their licences go in dist/licenses/ with every build.

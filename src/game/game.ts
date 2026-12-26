@@ -1,3 +1,5 @@
+import { Ranger } from './ranger';
+import { Tracks } from '../world/tracks';
 import * as THREE from 'three/webgpu';
 import type { Atmosphere } from '../gfx/atmosphere';
 import { SCREEN } from '../gfx/pipeline';
@@ -8,7 +10,7 @@ import type { Cabin } from '../world/cabin';
 import type { Relay, Sites } from '../world/sites';
 import { BREATH } from '../world/weather';
 import { clamp, lerp, smooth } from '../world/noise';
-import { STREAM, STREAM_Y } from '../world/layout';
+import { LEVEL, shore, STREAM, STREAM_Y } from '../world/layout';
 import { loadRun, saveRun, parts, relays, type RelayKey } from './checkpoint';
 import { Valley } from '../world/valley';
 import { Field } from '../ui/field';
@@ -50,10 +52,14 @@ export class Game {
   /** Progress of each relay: 0 needs its part, 1 part fitted, 2 running. */
   readonly relay = { A: 0, B: 0, C: 0 };
   readonly items: Record<Item, 'world' | 'held' | 'used'> = { fuse: 'world', can: 'world', coil: 'world' };
+  readonly ranger:Ranger;
   readonly hands: Hands;
   private readonly uses: Use[];
   private target: Use | null = null;
   private held = 0;
+  private readonly tracks:Tracks;
+  private lastChapter=-1;
+  private waterHint=false;
   private spent = false;
   private doorOpen = false;
   private doorAngle = 0;
@@ -97,6 +103,7 @@ export class Game {
 
   constructor(private readonly w: World) {
     this.field=new Field(this,w);
+    this.tracks=new Tracks(w.scene);
     this.valley=new Valley(w.scene,w.cabin.floor,w.sites);
     const { cabin: c, sites: s, scene } = w;
     scene.add(this.fireLight, this.auxLight);
@@ -111,8 +118,12 @@ export class Game {
     for (const item of Object.keys(this.items) as Item[]) {
       this.homes.set(item,{position:s[item].position.clone(),rotation:s[item].rotation.clone()});
     }
+    this.ranger=new Ranger(w,this.relay);
     this.uses = this.makeUses();
-    w.player.onStep = (surface, loud) => w.sound.step(surface, loud, U.wet.value);
+    w.player.onStep = (surface, loud) => {
+      w.sound.step(surface,loud,U.wet.value);
+      if(surface==='grass'||surface==='gravel')this.tracks.stamp(w.player);
+    };
     w.player.onLand = () => w.sound.play('land');
     this.reset();
   }
@@ -137,6 +148,7 @@ export class Game {
       ui.caption('Valley control', lines[this.done - 1], 7.5);
     };
     return [
+      { at:this.ranger.at,reach:2.8,text:()=> 'Talk to Dev',act:()=>{ui.prompt(null);this.ranger.start(this.tapes.size);} },
       { at: c.doorPoint, reach: 2.1, text: () => (this.doorOpen ? 'Close the door' : 'Open the door'), act: () => { this.doorOpen = !this.doorOpen; sound.play(this.doorOpen ? 'doorOpen' : 'doorClose', c.doorPoint); } },
       { at: c.radio, text: () => (this.done === 3 ? (this.tapes.size===3?'Send warning and blast log':'Send warning · '+this.tapes.size+'/3 recordings') : null), hold: 5, start: () => sound.transmit(5), stop: () => sound.hush(), act: () => this.win() },
       { at: c.radio, text: () => (this.done < 3 ? 'Call valley control' : null), act: () => { sound.play('static', c.radio); ui.caption('Valley control', this.advice(), 7, true); } },
@@ -252,9 +264,13 @@ export class Game {
     this.doorOpen = false; this.doorAngle = 0; this.lidOpen = this.lidWanted = 0;
     this.stove = 0.55; this.camp = 0; this.hz = this.tuned = this.crankTurn = this.cranking = 0;
     this.pulls = 0; this.pullT = 9; this.leverT = 0; this.lightning = 12; this.engine = 0; this.end = 0;
+    this.w.camera.zoom=1; this.w.camera.updateProjectionMatrix();
     this.field.reset(); this.warned = false; this.drunk.clear(); this.held = 0; this.spent = false; this.target = null;
     for (const r of [s.A, s.B, s.C]) this.paint(r, false);
+    this.ranger.reset();
     this.hands.reset();
+    this.hands.actor.resetAction();
+    this.lastChapter=-1; this.waterHint=false; this.tracks.reset();
     atmosphere.storm = 0; U.wet.value = 0; U.rain.value = 0; SCREEN.fade.value = 0; SCREEN.cold.value = 0;
     physics.doorSolid(true);
     player.place(c.start.x, c.start.y, c.start.z, c.start.yaw);
@@ -267,14 +283,14 @@ export class Game {
 
   checkpoint(force=false): void {
     if(this.mode!=='play'||this.preview) return;
-    const id = [this.done,...Object.values(this.relay),...Object.values(this.items),this.lidWanted,this.pulls,this.drunk.size,this.tapes.size,Math.floor(this.time/30),this.hands.lantern].join('/');
+    const id = [JSON.stringify(this.ranger.patrol?.memory),this.done,...Object.values(this.relay),...Object.values(this.items),this.lidWanted,this.pulls,this.drunk.size,this.tapes.size,Math.floor(this.time/30),this.hands.lantern].join('/');
     if(!force && id===this.lastSave) return;
     this.lastSave=id;
     const pos = (p:Item) => {
       const o=this.w.sites[p];
       return [...o.position.toArray(),o.rotation.x,o.rotation.y,o.rotation.z];
     };
-    saveRun({relay:this.relay,carried:parts.filter(k=>this.items[k]==='held'),time:this.time,tapes:[...this.tapes],
+    saveRun({dev:this.ranger.patrol?.memory,relay:this.relay,carried:parts.filter(k=>this.items[k]==='held'),time:this.time,tapes:[...this.tapes],
       lantern:this.hands.lantern,storm:this.w.atmosphere.storm,crate:!!this.lidWanted,pulls:this.pulls,
       drinks:this.flasks().map((o,i)=>this.drunk.has(o)?i:-1).filter(i=>i>=0),
       pickups:{fuse:pos('fuse'),can:pos('can'),coil:pos('coil')}});
@@ -283,7 +299,7 @@ export class Game {
   restore():void {
     const c=loadRun();
     if(!c){ this.begin(); return; }
-    this.reset(); this.mode='play';
+    this.reset(); this.mode='play'; this.ranger.patrol.reset(c.dev);
     this.time=c.time; this.weather(c.storm); this.hands.lantern=c.lantern;
     this.pulls=c.pulls; this.lidOpen=this.lidWanted=Number(c.crate);
     const sites=this.w.sites;
@@ -333,7 +349,7 @@ export class Game {
   update(dt: number): void {
     const { player, input, ui, sound, camera, atmosphere, settings } = this.w;
     if (this.mode === 'pause') return;
-    if (this.mode==='play' && this.field.read(dt)) {
+    if (this.mode==='play' && !this.ranger.talking && this.field.read(dt)) {
       if(this.held>0)this.target?.stop?.();
       this.held=0;this.target=null;ui.prompt(null);
       return;
@@ -349,16 +365,48 @@ export class Game {
     else if (this.mode !== 'intro') {
       const cold = smooth(0.42, 0.02, this.warmth), playing = this.mode === 'play';
       const burden = this.items.can === 'held' ? 0.82 : this.items.coil === 'held' ? 0.92 : 1;
+      if(this.ranger.talking){
+        if(input.took('KeyE'))this.ranger.stop();
+        input.pressed.clear();
+      }
       if (input.took('KeyF') && playing) { this.hands.lantern = !this.hands.lantern; sound.play('lantern'); }
       if (input.took('KeyV') && playing) player.shoulder = !player.shoulder;
       player.bob = settings.bob;
-      player.update(dt, input, settings.sensitivity, lerp(1, 0.62, cold), burden, !playing || (this.held > 0 && !!this.target?.hold));
-      if (playing) { this.time += dt; this.interact(dt); if(this.mode==='play') {this.survive(dt, cold);this.checkpoint();} }
+      player.update(dt, input, settings.sensitivity, lerp(1, 0.62, cold), burden, this.ranger.talking || !playing || (this.held > 0 && !!this.target?.hold));
+      if (playing) { this.time += dt; if(!this.ranger.talking)this.interact(dt); if(!this.ranger.talking && this.mode==='play') {this.survive(dt, cold);this.checkpoint();} }
       SCREEN.cold.value += (cold - SCREEN.cold.value) * Math.min(1, dt * 2);
     }
-    if(this.mode==='play')this.field.update(dt);
+    if(this.mode==='play'){
+      this.field.update(dt);
+      if(this.done!==this.lastChapter){
+        this.lastChapter=this.done;
+        ui.chapter(this.done);
+      }
+      const water=player.surface()==='water';
+      player.wet=water?1:clamp(player.wet+dt*(this.inside()?-.083:U.rain.value*.46-.018),0,1);
+      player.mud=water?0:clamp(player.mud+dt*(player.grounded && ['grass','gravel'].includes(player.surface())?player.speed*(.009+.13*U.wet.value):-.003),0,1);
+      player.cold=smooth(.55,.04,this.warmth);
+      this.tracks.update(dt,U.rain.value);
+      if(player.swimming&&!this.waterHint){
+        this.waterHint=true;
+        ui.caption(null,'Hold C to dive. Release to float up or hold Space to ascend faster.',5,true);
+      }
+    }
+    SCREEN.water.value=shore(camera.position.x,camera.position.z)<0 && camera.position.y<LEVEL?1:0;
     if(dawn)this.hands.lantern=false;
-    this.hands.update(dt, player, this.mode !== 'title' && !dawn);
+    // Ease the lens into a close detail on a repair, then give control back without a cut.
+    const focus=(!this.w.calm && this.mode==='play' && this.held>0)?1.095:1;
+    const zoom=THREE.MathUtils.damp(camera.zoom,focus,5,dt);
+    if(Math.abs(zoom-camera.zoom)>.00001){camera.zoom=zoom;camera.updateProjectionMatrix();}
+    if(this.mode==='intro' && !player.third){
+      this.hands.lantern=false;
+      atmosphere.storm=0;
+    }
+    if(this.mode!=='play' && this.ranger.talking)this.ranger.stop();
+    document.body.classList.toggle('dev-near',this.target?.at===this.ranger.at);
+    this.ranger.update(dt,this.mode==='play');
+    document.body.classList.toggle('dev-talk',this.ranger.talking);
+    this.hands.update(dt, player, !this.ranger.talking && this.mode !== 'title' && (this.mode!=='intro'||player.third) && !dawn);
     this.world(dt);
     if (this.mode === 'won' || this.mode === 'lost') this.finish(dt);
     else SCREEN.fade.value = Math.max(0, SCREEN.fade.value - dt * 0.7);
@@ -370,11 +418,13 @@ export class Game {
     l.fires[0].level = this.stove; l.fires[1].level = this.camp; l.generator.level = this.engine; l.crank = this.cranking ? clamp(this.hz / 50, 0.15, 1.2) : 0;
     l.relays[0].level = this.relay.A === 2 ? 1 : 0; l.relays[1].level = this.relay.B === 2 ? 1 : 0; l.relays[2].level = this.relay.C === 2 ? 1 : 0;
     this.nearestWater(l.stream);
+    l.underwater=!!SCREEN.water.value;
+    l.score=this.mode==='intro'?1:this.mode==='won'?3:this.mode==='play'?(player.swimming?4:atmosphere.storm>.55||player.exertion>.65?2:5):0;
     sound.update(dt, l);
     this.cranking = 0;
     // Breath shows more the colder and more tired the player is, and hardly at all by the stove
     BREATH.age.value = (BREATH.age.value + dt / lerp(3.7, 1.55, Math.max(l.exertion, Math.min(1, player.speed / 5)))) % 1;
-    BREATH.amount.value += ((this.mode !== 'play' ? 0 : inside ? 0.08 : 0.42 + 0.5 * l.cold + 0.2 * l.exertion) - BREATH.amount.value) * Math.min(1, dt * 2);
+    BREATH.amount.value += ((this.mode !== 'play'||player.swimming ? 0 : inside ? 0.08 : 0.44 + 0.52 * l.cold + 0.33 * l.exertion) - BREATH.amount.value) * Math.min(1, dt * 2);
     ui.warmth(this.mode === 'title' ? 1 : this.warmth);
     // Eyes adjust to the darker room
     this.adapt += ((inside ? lerp(1.9, 1.35, atmosphere.storm) : 1) - this.adapt) * Math.min(1, dt * 1.6);
@@ -399,6 +449,7 @@ export class Game {
 
   private interact(dt: number): void {
     const { player, input, ui, physics, camera } = this.w;
+    if(player.swimming){ui.dot(false);ui.prompt(null);this.target=null;this.held=0;return;}
     camera.getWorldDirection(this.look);
     let best: Use | null = null, score = 0;
     let nearby: Use | null = null, nearest = Infinity;
@@ -420,7 +471,7 @@ export class Game {
     const grab = best?.item ? best : nearby;
     if (input.took('KeyQ') && !this.held && !input.has('KeyE')) {
       if (hand) this.drop(hand);
-      else grab?.act();
+      else if(grab){this.hands.actor.reach('pickup',grab.at.y-player.feet.y);grab.act();}
       input.pressed.delete('KeyE');
       ui.prompt(null);
       return;
@@ -432,6 +483,9 @@ export class Game {
     ui.dot(!!t);
     const text = t?.text() ?? null;
     if (!t || text === null) { ui.prompt(null); input.pressed.delete('KeyE'); return; }
+    if(input.pressed.has('KeyE') || (key && (t.hold || t.during) && !this.spent && Math.floor(this.time/.61)!==Math.floor((this.time-dt)/.61))){
+      this.hands.actor.reach(t.item?'pickup':t.at===this.w.cabin.doorPoint?'door':'repair',t.at.y-player.feet.y);
+    }
     if (t.during) {
       const p = key ? t.during(dt) : this.tuned / 3;
       ui.prompt('Hold E', text, p);

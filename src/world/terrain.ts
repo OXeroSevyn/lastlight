@@ -191,7 +191,7 @@ function terrainMaterial(): THREE.MeshStandardNodeMaterial {
       rough.assign(T.mix(c.a, c.a.mul(0.55), damp));
     });
 
-    // Mountainsides: ribs, gullies, scree and old snow, all far too large and far away for the ground pictures
+    // Mountainsides: ribs, gullies and scree at landscape scale.
     const broad = rockRelief(p.div(1150)).toVar(), close = rockRelief(T.vec2(p.x.mul(0.8).sub(p.y.mul(0.6)), p.x.mul(0.6).add(p.y.mul(0.8))).div(310)).toVar();
     // Water and rockfall cut downhill, so on steep faces the pattern is stretched from top to bottom
     const alongX = rockRelief(T.vec2(p.x.div(420), y.div(1500))).toVar(), alongZ = rockRelief(T.vec2(p.y.div(420), y.div(1500))).toVar();
@@ -212,12 +212,10 @@ function terrainMaterial(): THREE.MeshStandardNodeMaterial {
       const bare = T.max(T.smoothstep(215, 285, high), T.smoothstep(0.7, 0.82, up).oneMinus()).toVar();
       const green = T.mix(wood, meadow, T.smoothstep(150, 235, high));
       const far = T.mix(green, scree, bare).mul(crease).toVar();
-      // Snow lies on ledges near the tops and lasts longest down in the gullies
-      const snow = T.smoothstep(0, 1, high.sub(300).div(110).add(up.sub(0.78).mul(3.2)).add(gully.z.oneMinus().sub(0.55).mul(1.3))).mul(T.smoothstep(0.5, 0.68, up.add(lean.length().mul(-0.06)))).toVar();
-      if (LOOK.cel) far.assign(T.mix(flat(far.mul(2.1), 6, 1.5).mul(T.vec3(0.95, 0.98, 1.12)), T.vec3(0.8, 0.86, 0.95), T.smoothstep(0.45, 0.52, snow)));
-      else far.assign(T.mix(far, T.vec3(0.62, 0.66, 0.72).mul(crease.mul(0.35).add(0.65)), snow));
+      if (LOOK.cel) far.assign(flat(far.mul(2.1), 6, 1.5));
+      far.mulAssign(T.mix(T.vec3(1), T.vec3(.28, .33, .39), T.smoothstep(110, 260, high)));
       albedo.assign(T.mix(albedo, far, farK));
-      tilt.assign(T.mix(tilt, T.vec2(lean.x, lean.y.negate()).mul(snow.mul(0.45).oneMinus()), farK));
+      tilt.assign(T.mix(tilt, T.vec2(lean.x, lean.y.negate()), farK));
       hole.assign(T.mix(hole, T.float(1), farK));
       rough.assign(T.mix(rough, T.float(0.95), farK));
     });

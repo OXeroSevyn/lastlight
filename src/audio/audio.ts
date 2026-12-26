@@ -4,6 +4,7 @@ export type Surface = 'gravel' | 'grass' | 'wood' | 'rock' | 'water';
 export type Cue = 'click' | 'doorOpen' | 'doorClose' | 'pickup' | 'fuse' | 'lever' | 'pour' | 'pull' | 'engineStart' | 'plug' | 'match' | 'drink' | 'static' | 'whistle' | 'lantern' | 'paper' | 'lid' | 'land';
 export interface P3 { x: number; y: number; z: number }
 export interface Listening {
+  underwater?:boolean; score?:number;
   eye: P3; yaw: number; pitch: number;
   wind: number; rain: number; indoors: number; cold: number; exertion: number;
   fires: (P3 & { level: number })[];
@@ -238,6 +239,41 @@ class Engine {
   private readonly eye: P3 = { x: 0, y: 0, z: 0 };
   private readonly spare: P3 = { x: 0, y: 0, z: 0 };
   private indoors = 0;
+  private readonly submerged:Knob;
+  private scoreMode=0;
+  private nextBar=0;
+  private bar=0;
+  private readonly music:GainNode;
+  private readonly echoes:Knob;
+
+  // Original, slowly voiced chords with a breath-like attack and detuned partials.
+  private underscore(t:number,mode:number){
+    if(mode!==this.scoreMode){
+      this.scoreMode=mode;this.bar=0;this.nextBar=t+.3;
+      this.music.gain.setTargetAtTime([0,.74,.62,.77,.55,.35][mode],t,.65);
+    }
+    if(!mode||t<this.nextBar)return;
+    const tension=mode===2, resolution=mode===3;
+    const span=tension?3.2:6.8;
+    const root=(resolution?[41,36,43,38]:tension?[38,39,38,33]:[38,34,41,36])[this.bar++%4];
+    const notes=[root,root+7,root+12,root+(resolution?16:mode===4?19:14)];
+    notes.forEach((note,i)=>{
+      const start=t+i*(tension?.054:.34);
+      const env=this.gain(0),f=440*2**((note-69)/12);
+      env.connect(this.music);
+      env.gain.setValueAtTime(0,start);
+      env.gain.linearRampToValueAtTime(.054/(1+i*.45),start+span*.31);
+      env.gain.exponentialRampToValueAtTime(.0001,start+span*1.42);
+      for(const cents of [-4,4]){
+        const tone=this.ctx.createOscillator();
+        tone.frequency.value=f;tone.detune.value=cents;
+        const amp=this.gain(.6);
+        tone.connect(amp).connect(env);tone.start(start);
+        this.track(tone,amp,start+span*1.45);
+      }
+    });
+    this.nextBar=t+span;
+  }
   private wait = 0;
   private gust = 0.3;
   private gustTo = 0.4;
@@ -275,7 +311,11 @@ class Engine {
     }
     ceiling.curve = curve;
     this.volume = this.gain(0);
-    this.mix.connect(squeeze).connect(trim).connect(ceiling).connect(this.volume).connect(ctx.destination);
+    const depthFilter=this.filter('lowpass',19000,.6);
+    this.submerged=new Knob(depthFilter.frequency,.1);
+    this.music=this.gain(0);
+    this.music.connect(this.mix);
+    this.mix.connect(depthFilter).connect(squeeze).connect(trim).connect(ceiling).connect(this.volume).connect(ctx.destination);
     this.mix.gain.setTargetAtTime(1, ctx.currentTime, 0.3);
 
     this.outside = this.gain(1);
@@ -296,6 +336,10 @@ class Engine {
     const valley = ctx.createConvolver();
     valley.buffer = impulse(ctx, 3.4, 0.95, 0.03, 13);
     const valleySend = this.gain(1.1);
+    const trailSend=this.gain(0);
+    this.near.connect(trailSend).connect(valleySend);
+    this.echoes=new Knob(trailSend.gain,.23);
+    this.music.connect(room);
     valleySend.connect(valley).connect(this.outside);
     this.sky = [-0.4, 0.4].map((p) => this.pan(p, this.outside));
     for (const s of this.sky) s.connect(valleySend);
@@ -511,6 +555,9 @@ class Engine {
     if (this.wait < TICK) return;
     const h = Math.min(this.wait, 0.25);
     this.wait = 0;
+    this.underscore(t,s.score??0);
+    this.submerged.to(s.underwater?490:19000,t);
+    this.echoes.to((1-this.indoors)*(s.score===4?.22:.095),t);
     this.weather(h, t, s);
     this.places(h, t, s);
     this.body(t, s);
@@ -926,6 +973,7 @@ class Engine {
     this.whir.to(0, t);
     for (const s of this.fires) s.level.to(0, t);
     for (const s of this.relays) s.level.to(0, t);
+    this.nextBar=0;
     this.rev = this.wait = 0;
     this.nextTooth = this.nextBreath = this.nextBeat = this.nextCreak = this.talkUntil = 0;
   }

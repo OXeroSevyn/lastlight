@@ -1,7 +1,7 @@
 import type * as Rapier from '@dimforge/rapier3d-compat';
 import type { BoxBody } from '../world/builder';
 import type { RockBody, TreeBody } from '../world/vegetation';
-import { LEVEL, PIER, shore, height, physicsGrid, PLAY, streamDistance, waterHeight } from '../world/layout';
+import { LEVEL, shore, height, physicsGrid, PLAY, streamDistance, waterHeight } from '../world/layout';
 
 type R = typeof Rapier;
 export const RADIUS = 0.3, STAND = 0.55, CROUCH = 0.22;
@@ -45,6 +45,16 @@ export class Physics {
 
   addBoxes(list: BoxBody[]): void {
     for (const b of list) this.world.createCollider(this.r.ColliderDesc.cuboid(b.hx, b.hy, b.hz).setTranslation(b.x, b.y, b.z).setRotation(b.q));
+  }
+
+  private ranger?:Rapier.Collider;
+  rangerClear(x:number,y:number,z:number){
+    return !this.world.intersectionWithShape({x,y:y+1.05,z},{x:0,y:0,z:0,w:1},new this.r.Capsule(.45,.48),
+      undefined,undefined,this.ranger,this.body);
+  }
+  moveRanger(p:Rapier.Vector){this.ranger?.setTranslation({x:p.x,y:p.y+.83,z:p.z})}
+  addRanger(p:Rapier.Vector){
+    this.ranger=this.world.createCollider(this.r.ColliderDesc.cylinder(.81,.235).setTranslation(p.x,p.y+.83,p.z));
   }
 
   addTrees(list: TreeBody[]): void {
@@ -119,16 +129,6 @@ export class Physics {
     // Ignore the sideways component of the downward ground probe at rest.
     if (this.grounded && dx === 0 && dz === 0) { m.x = 0; m.z = 0; }
     let y = t.y + m.y;
-    // Wading only. Stop at the shelf or the edge of the pier, including
-    // airborne approaches. Keep the return path to shallower water open.
-    const x=t.x+m.x,z=t.z+m.z;
-    if(shore(x,z)<0 && height(x,z)<LEVEL-.7){
-      const onDock=Math.abs(x-PIER.x)<1.21 && z<=PIER.z+11.9 && t.y-this.lift>LEVEL+.17;
-      if(!onDock && (height(x,z)<=height(t.x,t.z) || height(t.x,t.z)>=LEVEL-.7 || t.y-this.lift>LEVEL+.17)){
-        m.x=m.z=0;
-        y=Math.max(y,LEVEL-.7+this.lift);
-      }
-    }
     // Never fall through the ground, whatever else goes wrong
     const floor = height(t.x + m.x, t.z + m.z) + this.lift - 0.06;
     if (y < floor) { y = floor; this.grounded = true; }

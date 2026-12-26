@@ -71,6 +71,14 @@ export class UI {
   private picked: Look;
   private readonly lookText = el('p');
   private readonly lookReload = button('Reload now', '', () => location.reload());
+  private chapterTitle=el('div','chapter');
+  chapter(index:number){
+    const title=['Two Whistles','A Voice in the Static','Across the Ridge','The Last Transmission'][index];
+    const line=el('span','','CHAPTER  '+['I','II','III','IV'][index]);
+    this.chapterTitle.replaceChildren(line,el('strong','',title));
+    this.chapterTitle.getAnimations().forEach(a=>a.cancel());
+    this.chapterTitle.animate([{opacity:0},{opacity:1,offset:.2},{opacity:1,offset:.76},{opacity:0}],{delay:index===0?1250:300,duration:4700});
+  }
   private readonly storyLine = el('p','story-line');
   private readonly storyLabel = el('p','story-label');
   private readonly curtain = el('div','curtain');
@@ -198,7 +206,7 @@ export class UI {
     this.heat.setAttribute('aria-valuemin', '0');
     this.heat.setAttribute('aria-valuemax', '100');
     this.carryEl.hidden = true;
-    const play = el('div', 'hud', this.dotEl, this.promptEl, this.carryEl, el('div', 'low', this.captionEl, this.heat));
+    const play = el('div', 'hud', this.chapterTitle, this.dotEl, this.promptEl, this.carryEl, el('div', 'low', this.captionEl, this.heat));
 
     const skip = button('Skip intro', 'skip-intro', on.skip);
     const intro = el('section','intro',this.curtain,this.storyLabel,this.storyLine,skip);
@@ -437,7 +445,7 @@ export class UI {
     list.ariaLabel = 'Controls';
     for (const [key, what] of [['WASD', 'Move'], ['Mouse', 'Look / orbit at rest'], ['Shift', 'Run · double-tap & hold to sprint'], ['Space', 'Jump · hold near rail or ledge to traverse'],
       ['Z / X / B','Pivot left / right / reverse'], ['Shift + Z / X / B','Sidestep left / right / backstep'],
-      ['C', 'Crouch'], ['Hold G','Deliberate moves · G + C for low walk'], ['E', 'Use'], ['Q', 'Grab / drop'], ['F', 'Lantern'], ['V', 'Switch view'], ['M', 'Trail map'], ['1–3', 'Track relay'], ['R', 'Receiver'], ['H','Hide guide'], ['Esc', 'Pause']]) list.append(el('li', '', el('kbd', '', key), what));
+      ['C', 'Crouch · hold to dive in deep water'], ['Space', 'Surface while swimming'], ['Hold G','Deliberate moves · G + C for low walk'], ['E', 'Use'], ['Q', 'Grab / drop'], ['F', 'Lantern'], ['V', 'Switch view'], ['M', 'Trail map'], ['1–3', 'Track relay'], ['R', 'Receiver'], ['H','Hide guide'], ['Esc', 'Pause']]) list.append(el('li', '', el('kbd', '', key), what));
     return list;
   }
 

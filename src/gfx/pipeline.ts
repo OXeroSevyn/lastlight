@@ -18,7 +18,7 @@ export const PRESETS: Record<Quality, { output: number; scene: number; shadow: n
 const LOWEST = 0.62;
 
 /** Screen-wide effects driven by the game. */
-export const SCREEN = { focus: T.uniform(0), cold: T.uniform(0), fade: T.uniform(0) };
+export const SCREEN = { water:T.uniform(0), sun:T.uniform(new THREE.Vector3()), focus: T.uniform(0), cold: T.uniform(0), fade: T.uniform(0) };
 /** 0 leaves the picture alone, 1 is the strongest sharpening that makes no halos. */
 export const SHARPEN = T.uniform(0.28);
 
@@ -146,6 +146,27 @@ export class Pipeline {
         }
         rgb.assign(T.mix(rgb, blur.div(8), k.min(1)));
       });
+      // Integrate sky visibility along the projected sun ray. Foreground depth
+      // shortens the illuminated air column and masks out nearby silhouettes.
+      if(!LOOK.cel) T.If(SCREEN.sun.z.greaterThan(.01),()=>{
+        const toSun=SCREEN.sun.xy.sub(T.screenUV).toVar();
+        const scatter=T.float(0).toVar();
+        const jitter=T.interleavedGradientNoise(T.screenCoordinate.xy);
+        for(let i=0;i<14;i++){
+          const uv=T.screenUV.add(toSun.mul(jitter.add(i).mul(.032))).toVar();
+          const sky=T.smoothstep(.99985,1,depth.sample(uv).x);
+          scatter.addAssign(sky.mul(1-i/18));
+        }
+        const range=T.perspectiveDepthToViewZ(depth.sample(T.screenUV).x,camera.near,camera.far).negate();
+        const air=T.smoothstep(1,24,range).mul(T.smoothstep(.12,.95,toSun.length()).oneMinus());
+        rgb.addAssign(U.sunColor.mul(scatter).mul(.0027).mul(air).mul(SCREEN.sun.z));
+      });
+      T.If(SCREEN.water.greaterThan(0),()=>{
+        const metres=T.perspectiveDepthToViewZ(depth.sample(T.screenUV).x,camera.near,camera.far).negate();
+        const fog=T.exp(metres.mul(-.185));
+        const water=T.vec3(.009,.107,.127).mul(U.skyDim.add(.12)).mul(T.screenUV.y.mul(-.65).add(1.22));
+        rgb.assign(T.mix(water,rgb.mul(T.vec3(.29,.74,.83)),fog));
+      });
       const l = rgb.dot(T.vec3(0.2126, 0.7152, 0.0722)).toVar();
       rgb.assign(T.mix(rgb, T.vec3(l), k.mul(0.55)));
       const o = over.toVar();
@@ -241,7 +262,13 @@ export class Pipeline {
     if (this.fast > 900 && this.auto < 1) { this.auto = Math.min(1, this.auto + 0.05); this.fast = 0; this.before = 0; this.rescale(); }
   }
 
+  private inv=new THREE.Quaternion();
   render(): void {
+    const dir=SCREEN.sun.value as THREE.Vector3;
+    dir.copy(U.sunDir.value).applyQuaternion(this.inv.copy(this.camera.quaternion).invert());
+    const fade=THREE.MathUtils.smoothstep(-dir.z,.52,.91);
+    if(fade>0)dir.applyMatrix4(this.camera.projectionMatrix);
+    dir.set(dir.x*.5+.5,.5-dir.y*.5,this.quality==='low'||SCREEN.water.value?0:fade);
     this.post.render();
   }
 }

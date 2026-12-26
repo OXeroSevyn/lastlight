@@ -1,5 +1,5 @@
 import * as T from 'three/webgpu';
-import { height, streamDistance } from './layout';
+import { LAKE, LEVEL, height, streamDistance } from './layout';
 import { rng, smooth, noise } from './noise';
 import { U } from '../gfx/world-uniforms';
 import type { Sites } from './sites';
@@ -25,6 +25,8 @@ export class Valley {
   private readonly dummy=new T.Object3D();
   private readonly smoke:T.InstancedMesh;
   private readonly fans:T.InstancedMesh;
+  private readonly motes:T.InstancedMesh;
+  private readonly fireflies:T.InstancedMesh;
   private readonly mist:T.InstancedMesh;
   private readonly roost:T.InstancedMesh;
   private readonly seed=Array.from({length:148},()=>[this.random(),this.random(),this.random(),this.random()]);
@@ -47,7 +49,9 @@ export class Valley {
     const quad=new T.PlaneGeometry();
     this.mistMat=new T.MeshBasicMaterial({transparent:true,map:haze,opacity:.11,depthWrite:false});
     this.smokeMat=this.mistMat.clone();
-    this.mist=batch(quad,this.mistMat,22);
+    this.mist=batch(quad,this.mistMat,51);
+    this.motes=batch(quad,new T.MeshBasicMaterial({map:glow,color:0xa2e8d8,transparent:true,depthWrite:false,blending:T.AdditiveBlending}),96);
+    this.fireflies=batch(quad,new T.MeshBasicMaterial({map:glow,color:new T.Color(4,5.2,.8),transparent:true,blending:T.AdditiveBlending,depthWrite:false}),72);
     this.smoke=batch(quad,this.smokeMat,28);
     this.sparks=batch(quad,new T.MeshBasicMaterial({color:new T.Color(6,1.9,.31),transparent:true,map:glow,depthWrite:false,blending:T.AdditiveBlending}),28);
     const sprite=(p:T.Vector3,w:number,color:number)=>{
@@ -114,6 +118,40 @@ export class Valley {
       const w=smooth(9,28,d.position.distanceTo(eye));
       d.scale.set((27+k*24)*w,(3.5+4*c)*w,1);put(this.mist,i);
     }
+    // Low banks drift across the lake independently of the high forest haze.
+    for(let i=22;i<51;i++){
+      const [a,b,c,k]=this.seed[i],u=t*(.014+wind*.012)+k*6;
+      d.position.set(LAKE.x+(a-.5)*140+Math.sin(u)*16,LEVEL+.64+c*.73,LAKE.z+(b-.5)*76+Math.cos(u)*6);
+      face();d.rotateZ(.035*Math.sin(u));
+      const w=smooth(3,17,d.position.distanceTo(eye));
+      d.scale.set((31+k*33)*w,(2.8+3*c)*w,1);put(this.mist,i);
+    }
+    this.motes.visible=eye.y<LEVEL && eye.z>100 && !calm;
+    if(this.motes.visible){
+      for(let i=0;i<96;i++){
+        const [a,b,c,k]=this.seed[i];
+        const wrap=(x:number)=>x-9*Math.floor(x/9+.5);
+        const x=wrap(9*a-eye.x+t*.13),z=wrap(9*b-eye.z),y=wrap(9*c-eye.y+t*(.13+k*.17));
+        d.position.set(eye.x+x,eye.y+y,eye.z+z);
+        face();d.scale.setScalar(.06*(1-smooth(2,4.5,Math.hypot(x,y,z))));
+        put(this.motes,i);
+      }
+      this.motes.instanceMatrix.needsUpdate=true;
+    }
+    this.fireflies.visible=!calm && storm<.72;
+    if(this.fireflies.visible){
+      for(let i=0;i<72;i++){
+        const [a,b,c,k]=this.seed[i],u=t*.92+i;
+        const x=a*30+Math.round(eye.x/30-a)*30+Math.sin(u)*.62;
+        const z=b*30+Math.round(eye.z/30-b)*30+Math.cos(u*.72)*.39;
+        d.position.set(x,Math.max(height(x,z),LEVEL)+.52+c*1.65+Math.sin(u*1.7)*.24,z);
+        const r=d.position.distanceTo(eye);
+        const pulse=Math.max(0,Math.sin(2.7*u+k*7))**3;
+        const bright=(Math.abs(x)<3.7&&Math.abs(z)<5)?0:smooth(1,4,r)*(1-smooth(10,14,r))*smooth(.02,.25,storm)*(1-smooth(.49,.72,storm));
+        face();d.scale.setScalar(.145*pulse*bright);put(this.fireflies,i);
+      }
+      this.fireflies.instanceMatrix.needsUpdate=true;
+    }
     this.mistMat.color.copy(U.fogColor.value).multiplyScalar(1.13);this.mistMat.opacity=.14+storm*.2;
     this.mist.instanceMatrix.needsUpdate=true;
     this.smokeMat.color.copy(U.fogColor.value).multiplyScalar(.65+storm*.2);this.smokeMat.opacity=.24+stove*.16;
@@ -150,7 +188,8 @@ export class Valley {
     for(let i=0;i<9;i++){
       const [a,b,c]=this.seed[i],u=t*.106+i*.032;
       const flap=Math.sin(18*t+i*5)*.67*Math.max(0,Math.sin(t*1.6+i))+.14;
-      d.position.set(-25+Math.cos(u)*39+a*9,85+b*5+Math.sin(u*3),-22+Math.sin(u)*35+c*8);
+      if(i<5)d.position.set(-25+Math.cos(u)*39+a*9,85+b*5+Math.sin(u*3),-22+Math.sin(u)*35+c*8);
+      else d.position.set(LAKE.x+Math.cos(u)*47+a*8,LEVEL+8+b*4+Math.sin(u*4)*2,LAKE.z+Math.sin(u)*35+c*7);
       for(let j=0;j<2;j++){
         d.rotation.set(j*Math.PI,-u+j*Math.PI,j?-flap:flap,'YXZ');d.scale.setScalar(1);put(this.roost,i*2+j);
       }

@@ -4,6 +4,7 @@ export const parts = ['fuse','can','coil'] as const;
 export type RelayKey = typeof relays[number];
 export type Part = typeof parts[number];
 export interface Checkpoint {
+  dev?:import('./patrol').Journal;
   relay: Record<RelayKey,number>;
   carried: Part[];
   tapes: RelayKey[];

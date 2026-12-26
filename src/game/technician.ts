@@ -1,3 +1,4 @@
+import { T as N } from '../gfx/tsl';
 import * as T from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { fitStride } from './stride';
@@ -23,6 +24,18 @@ export class Technician {
   private stride!: Awaited<ReturnType<typeof fitStride>>;
   get traversal(){return this.stride?.traversal}
   private saved = new Map<T.Bone,T.Quaternion>();
+  private wet=N.uniform(0);
+  private mud=N.uniform(0);
+  private actionTime=0;
+  private actionHeight=0;
+  private task='';
+
+  reach(kind:string,height:number){
+    this.task=kind;
+    this.actionTime=.68;
+    this.actionHeight=T.MathUtils.clamp(height,.1,1.65);
+  }
+  resetAction(){this.actionTime=0;}
   private carrySwing = 0;
   private carryYaw = 0;
   private carryBend = 0;
@@ -43,6 +56,19 @@ export class Technician {
         node.receiveShadow = true;
         node.frustumCulled = false;
         this.skin = node;
+        // Use bind-space coordinates so wet cloth and boot dirt follow the skin.
+        const src=node.material as T.MeshStandardMaterial;
+        const mat=new T.MeshStandardNodeMaterial();
+        mat.map=src.map; mat.color.copy(src.color); mat.normalMap=src.normalMap;
+        mat.normalScale.copy(src.normalScale); mat.side=src.side;
+        mat.roughness=src.roughness; mat.roughnessMap=src.roughnessMap;
+        mat.metalness=src.metalness; mat.metalnessMap=src.metalnessMap;
+        const h=N.positionGeometry.y, grain=N.mx_noise_float(N.positionGeometry.mul(46));
+        const dirt=N.smoothstep(.08,.25,h.add(grain.mul(.13))).oneMinus().mul(this.mud);
+        const soak=this.wet.mul(N.smoothstep(1.42,1.59,h).oneMinus()).mul(.85);
+        mat.colorNode=N.mix(N.materialColor.rgb.mul(soak.mul(.42).oneMinus()),N.vec3(.087,.042,.019).mul(grain.add(.88)),dirt.mul(.78));
+        mat.roughnessNode=N.materialRoughness.mul(soak.mul(.47).oneMinus()).max(.28);
+        node.material=mat;
       }
     });
     this.stride = await fitStride(body);
@@ -92,20 +118,64 @@ export class Technician {
     bone.quaternion.copy(parent).multiply(q).multiply(rest);
   }
 
+  // Always blend from a fresh Stride sample. Never write to bind matrices or clips.
+  private overlay(p:Player,third:boolean){
+    const mix=(name:string,yaw:number,pitch:number,roll:number,w:number)=>{
+      const bone=this.joints.get(name)!.bone;
+      this.from.copy(bone.quaternion);
+      this.pose(name,yaw,pitch,roll);
+      bone.quaternion.slerp(this.from,1-w);
+    };
+    if(p.immersion>.002 && !this.traversal?.handsBusy){
+      const t=p.swimTime, w=p.immersion, v=Math.min(1,p.speed*.83);
+      const angle=.36+.95*v+.05*Math.sin(t*2);
+      const hips=this.joints.get('Hips')!.bone;
+      mix('Hips',0,angle,.09*Math.cos(t),w);
+      hips.position.y+=((1-Math.cos(angle))*.41-.134)*w;
+      mix('Spine2',0,angle*.76,.11*Math.cos(t),w);
+      mix('Head',0,-p.pitch*.56-.07,0,w);
+      for(const sign of [-1,1]){
+        const side=sign===1?'Left':'Right';
+        const phase=t+(sign<0?Math.PI:0),stroke=Math.cos(phase);
+        const sweep=.86+v*(.32+stroke*.45);
+        mix(side+'Arm',-sign*sweep,0,sign*(-.44+v*.55*Math.sin(phase)),w);
+        mix(side+'ForeArm',-sign*1.48,0,sign*(-.47+.54*stroke),w);
+        mix(side+'Hand',-sign*1.49,0,sign*(-.62+.45*stroke),w);
+        mix(side+'UpLeg',0,angle-.29+.17*stroke,sign*.095,w);
+        mix(side+'Leg',0,angle+.015+.14*Math.sin(phase),sign*.06,w);
+      }
+    }else if(this.actionTime>0 && !this.traversal?.handsBusy){
+      const w=Math.sin(Math.PI*this.actionTime/.68);
+      const low=Math.max(0,1.1-this.actionHeight);
+      const work=this.task==='repair'?Math.sin(this.actionTime*21)*.17:0;
+      if(third){
+        this.joints.get('Spine1')!.bone.rotateX(w*(.085+.46*low));
+        this.joints.get('RightShoulder')!.bone.rotateY(w*.12);
+      }
+      const tilt=T.MathUtils.clamp(this.actionHeight-1.34,-1,.32);
+      mix('RightArm',third?1.31:2.12,0,third?.42-tilt:-.67,w);
+      mix('RightForeArm',third?1.59:1.93,0,third?-tilt+work:-1.12+work,w);
+      mix('RightHand',1.62,0,third?-tilt+work:-1.2+work,w);
+    }
+  }
+  private from=new T.Quaternion();
   private animate(dt:number,p:Player) {
     this.stride.apply(dt,p);
     for(const [bone,rotation] of this.saved) rotation.copy(bone.quaternion);
   }
 
   update(dt:number,p:Player, third:boolean, active:boolean, raise:number, rig:T.Group, lamp:T.Group, item:Item|null, target:T.Vector3) {
+    this.actionTime=Math.max(0,this.actionTime-dt);
+    this.wet.value=p.wet; this.mud.value=p.mud;
     const arm = this.joints.get('RightArm')!.bone;
     arm.position.copy(this.armRest);
     this.root.position.set(0,0,0);
     this.root.quaternion.identity();
     if(active) this.animate(dt,p);
-    this.root.visible = active && (third || raise>.01 || !!item);
+    const reaching=!third && this.actionTime>0 && !p.swimming && !this.traversal?.handsBusy;
+    this.root.visible = active && (third || raise>.01 || !!item || reaching);
     if(!this.root.visible) return;
-    const index = third ? this.full : !item ? this.left : raise>.01 ? this.both : this.right;
+    const index = third ? this.full : !item && !reaching ? this.left : raise>.01 ? this.both : this.right;
     if(this.skin.geometry.index !== index) this.skin.geometry.setIndex(index);
     this.skin.castShadow = third;
     const step = Math.sin(p.phase)*Math.min(1,p.speed/3);
@@ -163,6 +233,12 @@ export class Technician {
       }
       this.rightSocket.position.set(0,item==='fuse' ? .083 : .076,item==='fuse' ? .034 : .027);
     }
+    if(third || reaching)this.overlay(p,third);
+    if(reaching){
+      const w=Math.sin(Math.PI*this.actionTime/.68);
+      if(!item)target.set(.36-.19*w,-.62+.515*w,-.4-.29*w);
+      else {target.y+=.08*w;target.z-=.14*w;}
+    }
     this.socket.getWorldPosition(grip);
     if(third) {
       this.root.rotation.y = p.bodyYaw+Math.PI;
@@ -174,7 +250,7 @@ export class Technician {
     } else {
       rig.getWorldQuaternion(this.root.quaternion).multiply(q.setFromAxisAngle(Y,Math.PI));
       this.root.position.copy(rig.localToWorld(origin.copy(lamp.position))).sub(grip.applyQuaternion(this.root.quaternion));
-      if(item) {
+      if(item || reaching) {
         // Move just the detached first-person sleeve onto the pickup animation.
         const space = arm.parent!;
         space.worldToLocal(rig.localToWorld(origin.copy(target)));

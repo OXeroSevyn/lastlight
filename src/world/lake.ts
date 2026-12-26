@@ -53,7 +53,7 @@ export function buildLake(scene:THREE.Scene) {
     depth[i]=shore(x,z)>3?-1:LEVEL-height(x,z);
   }
   geom.setAttribute('lakeDepth',new THREE.BufferAttribute(depth,1));
-  const m=new THREE.MeshBasicNodeMaterial({transparent:true,depthWrite:false});
+  const m=new THREE.MeshBasicNodeMaterial({transparent:true,depthWrite:false,side:THREE.DoubleSide});
   const water=new THREE.Mesh(geom,m);
   water.name='Mirror Lake · Sierra Water';water.position.y=LEVEL;water.renderOrder=2;
   scene.add(water);
@@ -88,9 +88,10 @@ export function buildLake(scene:THREE.Scene) {
     const offset=q.sub(pulse.xy),r=offset.length(),age=clock.sub(pulse.z).max(0);
     const front=r.sub(age.mul(1.7));
     const wave=T.sin(front.mul(21)).mul(T.smoothstep(0,.43,front.abs()).oneMinus())
-      .mul(T.smoothstep(.03,1.8,age).oneMinus()).mul(.18);
+      .mul(T.smoothstep(.03,1.8,age).oneMinus()).mul(.125);
     wake=wake.add(offset.div(r.add(.03)).mul(wave));
   }
+  const foam=T.smoothstep(.015,.22,wake.length()).mul(T.mx_noise_float(T.vec3(q.mul(19),clock.mul(2))).add(.36).clamp(0,1));
   const tilt=slope.mul(power).add(rain).add(wake).toVar();
   const normal=T.normalize(T.vec3(tilt.x,1,tilt.y)).toVar();
   const view=T.normalize(T.cameraPosition.sub(T.positionWorld));
@@ -104,7 +105,7 @@ export function buildLake(scene:THREE.Scene) {
   const glitter=T.dot(normal,T.normalize(view.add(U.sunDir))).clamp(0,1).pow(560).mul(2.4);
   const lace=T.smoothstep(.035,.32,bed).oneMinus().mul(T.smoothstep(.01,.09,bed))
     .mul(T.mx_noise_float(T.vec3(q.mul(2),clock.mul(.4))).add(.35).clamp(0,1));
-  m.colorNode=T.mix(tint,mirror.rgb,fresnel).add(U.sunColor.mul(glitter)).add(lace.mul(.26));
+  m.colorNode=T.mix(tint,mirror.rgb,fresnel.mul(T.step(LEVEL,T.cameraPosition.y))).add(U.sunColor.mul(glitter)).add(lace.mul(.26)).add(foam.mul(.38));
   m.opacityNode=T.smoothstep(-.04,.15,bed).mul(T.mix(.53,.995,T.max(deep,fresnel)));
   const rust=plain(0xd64819),ivory=plain(0xe5d9ad),steel=plain(0x2c3231,.48,.49);
   const floats:THREE.Group[]=[];
@@ -141,7 +142,7 @@ export function buildLake(scene:THREE.Scene) {
     if(t>=time && t-time<(quality==='low'?1/18:1/40))return;
     time=t;clock.value=t;
     const last=pulses[(pulseIndex+3)%4].value;
-    if(feet.y<LEVEL-.025 && shore(feet.x,feet.z)<0 &&
+    if(feet.y>LEVEL-1.73 && feet.y<LEVEL-.025 && shore(feet.x,feet.z)<0 &&
        Math.hypot(last.x-feet.x,last.y-feet.z)>.46){
       pulses[pulseIndex].value.set(feet.x,feet.z,t);
       pulseIndex=(pulseIndex+1)%4;

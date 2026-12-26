@@ -51,7 +51,7 @@ function applySettings(): void {
 const play = () => { if (!input || !game) return; input.active = true; input.pressed.clear(); ui.show('play'); input.lock(); sound.resume(); };
 const pause = () => {
   if (!game || game.mode !== 'play') return;
-  game.checkpoint(true); game.mode = 'pause'; input!.active = false; input!.release(); sound.suspend(); ui.show('pause');
+  game.checkpoint(true); game.ranger.pause(true); game.mode = 'pause'; input!.active = false; input!.release(); sound.suspend(); ui.show('pause');
 };
 let intro: Prologue | null = null;
 function startIntro():void {
@@ -69,11 +69,13 @@ function startIntro():void {
 }
 function enterCabin():void {
   if (!intro || !game || !input) return;
+  const arrived=intro.shot===5;
   intro = null;
   SCREEN.focus.value = 0;
   input.dx = input.dy = 0;
   applySettings();
   game.begin();
+  if(arrived)SCREEN.fade.value=0;
   play();
 }
 addEventListener('keydown',e=>{
@@ -85,7 +87,7 @@ addEventListener('keydown',e=>{
 const ui = new UI(root, settings, look, {
   start: startIntro, skip: enterCabin,
   continueRun: () => { if(game) { void sound.start(); game.restore(); play(); } },
-  resume: () => { if (game) game.mode = 'play'; play(); },
+  resume: () => { if (game) {game.mode = 'play';game.ranger.pause(false);} play(); },
   restart: () => { void sound.start(); game?.begin(); play(); },
   title: () => { if (!game) return; game.reset(); game.mode = 'title'; game.weather(.47); input!.active = false; sound.resume(); ui.show('title'); },
   change: (s) => { Object.assign(settings, s); applySettings(); },
@@ -108,7 +110,7 @@ async function boot(): Promise<void> {
   const scene = new THREE.Scene(), cam = (camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.08, 4200));
   scene.add(cam);
   ui.loading(0.58, 'Reading the sky'); await breathe();
-  const atmosphere = new Atmosphere(renderer, scene);
+  const atmosphere = await Atmosphere.create(renderer, scene);
   ui.loading(0.62, 'Growing the forest'); await breathe();
   const vegetation = new Vegetation();
   vegetation.build(renderer);
@@ -143,7 +145,7 @@ async function boot(): Promise<void> {
   U.interiorAO.value = 0.42;
   const world: World = { camera: cam, scene, atmosphere, cabin, sites, physics, player, input, sound, ui, settings, calm: matchMedia('(prefers-reduced-motion: reduce)').matches };
   const g = (game = new Game(world));
-  await g.hands.actor.load(scene);
+  await Promise.all([g.hands.actor.load(scene),g.ranger.load()]);
   player.traversal=g.hands.actor.traversal;
   p.setQuality(settings.quality);
   vegetation.density = PRESETS[settings.quality].density;

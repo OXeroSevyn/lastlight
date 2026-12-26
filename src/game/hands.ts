@@ -87,11 +87,11 @@ export class Hands {
       if (this.rig.quaternion.angleTo(this.camera.quaternion) > 0.5) this.rig.quaternion.slerp(this.camera.quaternion, 0.6);
       this.rig.quaternion.slerp(this.camera.quaternion, 1 - Math.exp(-dt * 15));
     }
-    const stowed=!!player.traversal?.handsBusy;
+    const stowed=player.swimming || !!player.traversal?.handsBusy;
     this.raise += ((this.lantern && !stowed ? 1 : 0) - this.raise) * (1 - Math.exp(-dt * 6));
     this.lit += ((this.lantern && this.raise > 0.4 ? 1 : 0) - this.lit) * (1 - Math.exp(-dt * 5));
     const flick = 0.93 + Math.sin(t * 12.7) * 0.035 + Math.sin(t * 7.3 + 1) * 0.035;
-    this.lamp.visible = !stowed && this.raise > 0.01;
+    this.lamp.visible = active && !stowed && this.raise > 0.01;
     // On a narrow screen both hands move in, so they stay in the picture
     const half = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * this.camera.aspect;
     this.lamp.position.set(-Math.min(0.34, half * 0.42) + Math.sin(player.phase) * 0.012 * a, -0.18 - (1 - this.raise) * 0.5 + Math.sin(player.phase * 2) * 0.009 * a, -0.81);
@@ -117,13 +117,13 @@ export class Hands {
     this.actor.update(dt,player,player.third,active,stowed?0:this.raise,this.rig,this.lamp,stowed?null:this.current,this.target);
     if (this.current) {
       const o = this.carried[this.current];
-      o.visible=!stowed;
+      o.visible=active && !stowed;
       if(this.current==='can') o.rotation.y = player.third && !player.crouched ? Math.PI/2 : 0;
       this.offset.copy(contact[this.current]).multiply(o.scale).applyQuaternion(o.quaternion);
       o.position.copy(this.target).sub(this.offset);
     }
     BREATH.third.value = active && player.third ? 1 : 0;
-    this.puff.visible = !!BREATH.third.value;
+    this.puff.visible = !!BREATH.third.value && !player.swimming;
     if(this.puff.visible) {
       this.actor.mouth.getWorldPosition(this.puff.position);
       const grow = Math.pow(BREATH.age.value,.65), distance = .06+grow*.55;

@@ -85,7 +85,16 @@ class Leg {
       this.target.copy(point).sub(p.feet).applyAxisAngle(up,-yaw);
       this.target.y=y;
     }
+    // Sample the toe as well as the heel on uneven terrain, without bridging steps.
     const hit=p.support(point.x,point.z);
+    if(hit && !hit.box && contact>.25){
+      const toe=p.support(point.x+.16*Math.sin(yaw+heading),point.z+.16*Math.cos(yaw+heading));
+      if(toe && !toe.box && Math.abs(toe.y-hit.y)<.085){
+        hit.y+=(toe.y-hit.y)*.35;
+        hit.normal.x=(hit.normal.x+toe.normal.x)*.5;
+        hit.normal.z=(hit.normal.z+toe.normal.z)*.5;
+      }
+    }
     const ground=hit && Math.abs(hit.y-p.feet.y)<.32 ? hit : null;
     const diff=ground?clamp(ground.y-p.feet.y,-.22,.24):0;
     this.floor=damp(this.floor,diff,30,dt);
@@ -250,8 +259,9 @@ export class Footwork {
     const load=clamp(this.hips.position.x*1.05,-.05,.05);
     this.shift=damp(this.shift,load+idle*.016*Math.sin(this.time*.91-.55)
       -clamp(p.turnRate*p.speed*.007,-.076,.076),11,dt);
-    const chestLift=breath*.014*(1+p.exertion);
-    const pitch=this.lean-chestLift+.037*this.settle;
+    const tremor=p.cold*p.cold*Math.sin(this.time*37)*(.5+.5*Math.sin(this.time*4));
+    const chestLift=breath*.014*(1+1.5*p.exertion)+tremor*.012;
+    const pitch=this.lean-chestLift+.037*this.settle+.067*p.exertion+.04*p.cold;
     rotate(this.spine,q.setFromAxisAngle(up,this.chestTurn*.4));
     rotate(this.spine,q.setFromAxisAngle(right,pitch*.48));
     rotate(this.spine,q.setFromAxisAngle(forward,this.shift*.56));
@@ -274,7 +284,7 @@ export class Footwork {
       const reach=elbow.getWorldPosition(a).z-arm.getWorldPosition(b).z;
       this.travel[i]=damp(this.travel[i],clamp(reach*2.7,-.43,.43),13,dt);
       const swingPhase=this.travel[i];
-      const drop=(.093-chestLift*1.55-sign*this.shift*.52-.06*swingPhase)*this.settle;
+      const drop=(.093-.052*p.cold+.015*p.exertion+idle*.012*Math.sin(this.time*1.2+sign)-chestLift*1.55-sign*this.shift*.52-.06*swingPhase)*this.settle;
       const round=(.056+swingPhase*.26)*this.settle;
       rotate(this.clavicles[i],q.setFromAxisAngle(forward,-sign*drop));
       rotate(this.clavicles[i],q.setFromAxisAngle(up,-sign*round));

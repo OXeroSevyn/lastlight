@@ -15,6 +15,7 @@ for(const dir of ['models','textures']){
     data[dir+'/'+name]=encode(dir+'/'+name);
   }
 }
+for(const name of ['clue','relay','end','check0','check1','check2','check3','check4'])data['audio/dev-'+name+'.mp3']=encode('audio/dev-'+name+'.mp3');
 const physics=bundle(/^rapier-.*\.js$/);
 let js=readFileSync(assets+bundle(/^index-.*\.js$/),'utf8');
 if(!js.includes('./'+physics))throw Error('Unexpected physics chunk');
@@ -37,7 +38,7 @@ const preload=`
 `;
 const notices=['LICENSE','Motion-Lab.txt','Motion-Lab-Notices.md','Three.txt','Meshoptimizer.md'].map(name=>readFileSync('public/licenses/stride/'+name,'utf8')).join('\n');
 const sierra=['LICENSE','CREDITS.txt'].map(f=>readFileSync('public/licenses/sierra/'+f,'utf8')).join('\n');
-const mocap=readFileSync('public/licenses/CMU-motion.txt','utf8');
+const mocap=readFileSync("public/licenses/Rocketbox.md","utf8")+readFileSync('public/licenses/CMU-motion.txt','utf8');
 const meadow=['CREDITS.txt','LICENSE','LICENSE-soil-studio.txt'].map(f=>readFileSync('public/licenses/soil-grass/'+f,'utf8')).join('\n');
 const html=readFileSync('dist/index.html','utf8')
   .replace(/<script type="module"[^>]*><\/script>/,'')

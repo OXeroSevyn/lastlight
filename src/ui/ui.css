@@ -265,3 +265,17 @@
 }
 .ui button.skip-intro::after { content:'  ››'; color:#e6b774; }
 .ui button.skip-intro:hover, .ui button.skip-intro:focus-visible { background:#302e29; outline:1px solid #bda884; }
+
+.ui .chapter {position:absolute;left:6%;top:14%;opacity:0;pointer-events:none;color:#fff6e3;text-shadow:0 2px 9px #000,0 0 25px #000}
+.ui .chapter span {display:flex;gap:1em;align-items:center;font:700 clamp(11px,1.4vmin,16px) 'B612 Mono',monospace;color:#ffd398;letter-spacing:.32em}
+.ui .chapter span::after {content:'';width:5em;height:1px;background:linear-gradient(90deg,currentColor,transparent)}
+.ui .chapter strong {display:block;font:400 clamp(24px,4.3vmin,58px) Georgia,serif;margin-top:.28em;letter-spacing:.025em}
+
+.dev-talk .hud,.dev-talk .field{visibility:hidden}
+.dev-sub{pointer-events:none;position:fixed;inset:0;z-index:15;background:linear-gradient(#080b0b 7%,transparent 7%,transparent 60%,#050706ec 93%,#080b0b 93%);text-align:center;color:#fff5e2;font:clamp(16px,3vh,30px)/1.4 Georgia,serif}
+.dev-sub b,.dev-sub span,.dev-sub small{position:absolute;left:10%;width:80%;text-shadow:0 2px 5px #000}
+.dev-sub b{bottom:23%;font:700 12px monospace;letter-spacing:.22em;color:#ffcf88}
+.dev-sub span{top:79%;text-wrap:balance}
+.dev-sub small{bottom:2%;text-align:right;font:12px monospace}
+
+.dev-near .ui .prompt{top:calc(50% + 25px);bottom:auto}
